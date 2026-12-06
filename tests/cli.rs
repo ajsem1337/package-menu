@@ -443,13 +443,19 @@ fn settings_are_saved_for_the_next_start_and_unknown_keys_survive() {
     let mut t = Terminal::spawn(s.command(&s.program(), &[]));
     t.wait("the package lists", loaded(&s));
     t.keys(b"\x0f"); // Ctrl+O
+    // The current values are on the list.
+    for value in ["Off", "Not installed", "Not configured", "Expanded", "Exact"] {
+        t.shows(value);
+    }
     // Use AUR helper, Use Traur, VirusTotal API key, Package details, Search mode, Back
     for _ in 0..4 {
         t.keys(DOWN);
     }
     t.keys(ENTER);
+    t.shows("Fuzzy");
     t.keys(UP);
     t.keys(ENTER);
+    t.shows("Compact");
     t.keys(ESC);
     t.keys(ESC);
     assert!(t.exit().success());
@@ -468,6 +474,7 @@ fn virustotal_key_is_entered_hidden_and_saved_owner_only() {
     let mut t = Terminal::spawn(s.command(&s.program(), &[]));
     t.wait("the package lists", loaded(&s));
     t.keys(b"\x0f");
+    t.shows("Not configured");
     t.keys(DOWN); // Use Traur
     t.keys(DOWN); // VirusTotal API key
     t.keys(ENTER);
@@ -479,6 +486,7 @@ fn virustotal_key_is_entered_hidden_and_saved_owner_only() {
     t.keys(secret.as_bytes());
     t.keys(ENTER);
     t.wait("the saved key", |_| s.root.join("home/.config/package-menu/virustotal.key").exists());
+    t.shows("Configured"); // Only the state, never the key.
     t.keys(ESC);
     t.keys(ESC);
     let shown = t.text();

@@ -561,11 +561,18 @@ impl Tui {
         let scroll = self.scroll;
         let rows: Vec<Line> = records.iter().enumerate().take(list.height as usize).map(|(index, record)| {
             let current = index == cursor;
+            let name = text(&record.name);
             let mut spans = vec![
                 Span::styled(if current { "▌ " } else { "  " }, Style::default().fg(theme.pointer)),
-                Span::styled(text(&record.name), Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)),
+                Span::styled(name.clone(), Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)),
             ];
-            if hidden && !record.description.is_empty() {
+            if menu == Menu::Settings && !record.description.is_empty() {
+                // The current value, right-aligned in the accent colour, panel or not.
+                let value = text(&record.description);
+                let gap = (list.width as usize).saturating_sub(2 + name.chars().count() + value.chars().count() + 1).max(2);
+                spans.push(Span::raw(" ".repeat(gap)));
+                spans.push(Span::styled(value, Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)));
+            } else if hidden && !record.description.is_empty() {
                 // Without the panel, the current value is shown next to the entry.
                 spans.push(Span::styled(format!("   {}", text(&record.description)), Style::default().fg(theme.dim)));
             }

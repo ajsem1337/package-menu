@@ -84,46 +84,54 @@ pub fn split_words(line: &str) -> Res<Vec<String>> {
     Ok(words)
 }
 
-fn toggle(on: bool, label: &str) -> String {
-    format!("{} {label}", if on { "[x]" } else { "[ ]" })
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
 }
 
+/// The helper as the AUR helper menu names it; a custom helper by its executable.
+fn helper_label(helper: &str) -> String {
+    match helper.trim() {
+        "auto" => "Automatic".into(),
+        "paru" => "Paru".into(),
+        "yay" => "Yay".into(),
+        "aura" => "Aura 4+".into(),
+        other => text(other),
+    }
+}
+
+/// The settings list: the name, its current value (shown on the list) and a short description
+/// (shown in the panel, without the value).
 fn settings_records(settings: &Settings) -> Vec<Record> {
+    let vt_configured = std::env::var("VT_API_KEY").is_ok_and(|k| !k.trim().is_empty()) || crate::settings::vt_key_file().is_file();
+    settings_records_with(settings, ops::traur_available(), vt_configured)
+}
+
+fn settings_records_with(settings: &Settings, traur_installed: bool, vt_configured: bool) -> Vec<Record> {
     let helper_on = settings.flag("helper_enabled");
-    let mut records = vec![Record::menu("helper_enabled", &toggle(helper_on, "Use AUR helper"), if helper_on { "On" } else { "Off" },
+    let mut records = vec![Record::menu("helper_enabled", "Use AUR helper", on_off(helper_on),
         "Search, install and update AUR packages through an AUR helper. Off: repository packages only, with pacman.")];
     if helper_on {
-        records.push(Record::menu("helper", "AUR helper settings", &text(settings.text("helper")),
-            "Choose the helper: automatic, paru, yay, Aura 4+ or a custom command."));
+        records.push(Record::menu("helper", "AUR helper", &helper_label(settings.text("helper")),
+            "The helper for AUR installs and updates: automatic, paru, yay, Aura 4+ or a custom command."));
     }
-    let traur_help = "The system traur checks each AUR package before its recipe runs and decides: Trusted and Ok build, \
-        Sketchy, Suspicious and inconclusive scans ask first, Malicious is stopped. paru runs traur prebuild itself \
-        (traur setup configures it; package-menu offers to run it), yay runs through package-menu's makepkg gate, \
-        other helpers get Traur's report first. Off: package-menu scans nothing itself; a paru set up by traur setup \
-        still runs traur prebuild.";
     let traur_on = settings.flag("traur_enabled");
-    records.push(if ops::traur_available() {
-        Record::menu("traur_enabled", &toggle(traur_on, "Use Traur"), "Check AUR packages before they are built", traur_help)
-    } else if traur_on {
-        Record::menu("traur_enabled", "[x] Use Traur", "Scanner missing: AUR operations stop. Enter turns it off", traur_help)
-    } else {
-        Record::menu("traur_enabled", "[ ] Use Traur", "Unavailable: traur is not installed (optional)", traur_help)
+    let traur_help = "Traur checks each AUR package before it is built: Trusted and Ok build, Sketchy, Suspicious and \
+        inconclusive scans ask first, Malicious stops.";
+    records.push(match (traur_installed, traur_on) {
+        (true, _) => Record::menu("traur_enabled", "Use Traur", on_off(traur_on), traur_help),
+        (false, true) => Record::menu("traur_enabled", "Use Traur", "On · not installed",
+            &format!("{traur_help} traur is not installed: AUR operations stop until it is. Enter turns this off.")),
+        (false, false) => Record::menu("traur_enabled", "Use Traur", "Not installed",
+            &format!("{traur_help} Install the traur package to turn it on.")),
     });
-    let key_status = if std::env::var("VT_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
-        "Environment"
-    } else if crate::settings::vt_key_file().is_file() {
-        "Configured"
-    } else {
-        "Not set"
-    };
     records.extend([
-        Record::menu("vt_key", "VirusTotal API key", key_status,
-            "Key for VirusTotal hash lookups, entered hidden and saved with mode 0600. VT_API_KEY overrides it. Files are never uploaded."),
+        Record::menu("vt_key", "VirusTotal API key", if vt_configured { "Configured" } else { "Not configured" },
+            "Key for looking up existing VirusTotal reports. Entered hidden, saved owner-only (0600); VT_API_KEY overrides it. \
+             Files are never uploaded."),
         Record::menu("preview_mode", "Package details", if settings.text("preview_mode") == "details" { "Expanded" } else { "Compact" },
-            "How much the panel shows for a package by default. Alt+D switches it for the open list."),
+            "How much the panel shows for a package. Alt+D switches it for the open list."),
         Record::menu("search_mode", "Search mode", if settings.text("search_mode") == "fuzzy" { "Fuzzy" } else { "Exact" },
-            "Exact: the typed text is a part of the package name, in list order. Fuzzy: its letters appear in order, \
-             best matches first. Applies to every package list."),
+            "Exact: the typed text is part of the name, in list order. Fuzzy: its letters in order, best matches first."),
         Record::menu("back", "Back", "", ""),
     ]);
     records
@@ -274,7 +282,7 @@ impl App {
         loop {
             let mut settings = Settings::read()?;
             let records = settings_records(&settings);
-            if self.tui.menu(&self.ctx, "Settings", &records, Menu::Plain, &mut cursor)?.is_none() {
+            if self.tui.menu(&self.ctx, "Settings", &records, Menu::Settings, &mut cursor)?.is_none() {
                 return Ok(());
             }
             let id = records[cursor].id.as_str();
@@ -368,18 +376,33 @@ mod tests {
     }
 
     #[test]
-    fn every_setting_explains_what_it_does() {
+    fn every_setting_shows_its_value_and_a_short_description() {
         let mut settings = Settings::default();
         settings.set("helper_enabled", json!(true));
-        let records = settings_records(&settings);
+        settings.set("helper", json!("paru"));
+        let records = settings_records_with(&settings, true, false);
         let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["helper_enabled", "helper", "traur_enabled", "vt_key", "preview_mode", "search_mode", "back"]);
-        assert!(records.iter().filter(|r| r.id != "back").all(|r| !r.help.is_empty() && !r.description.is_empty()));
-        settings.set("helper_enabled", json!(false));
-        assert!(!settings_records(&settings).iter().any(|r| r.id == "helper"));
-        let search = |s: &Settings| settings_records(s).into_iter().find(|r| r.id == "search_mode").unwrap().description;
-        assert_eq!(search(&settings), "Exact");
+        let shown: Vec<(&str, &str)> = records.iter().map(|r| (r.name.as_str(), r.description.as_str())).collect();
+        assert_eq!(shown, [("Use AUR helper", "On"), ("AUR helper", "Paru"), ("Use Traur", "Off"), ("VirusTotal API key", "Not configured"),
+                           ("Package details", "Expanded"), ("Search mode", "Exact"), ("Back", "")]);
+        // The panel text describes the option; the value is on the list only.
+        for record in records.iter().filter(|r| r.id != "back") {
+            assert!(!record.help.is_empty() && record.help.len() < 200, "{}", record.id);
+            assert!(!record.name.starts_with('['), "{}", record.name);
+        }
         settings.set("search_mode", json!("fuzzy"));
-        assert_eq!(search(&settings), "Fuzzy");
+        settings.set("preview_mode", json!("summary"));
+        settings.set("traur_enabled", json!(true));
+        settings.set("helper", json!("/opt/bin/my-helper"));
+        let value = |records: &[Record], id: &str| records.iter().find(|r| r.id == id).unwrap().description.clone();
+        let records = settings_records_with(&settings, true, true);
+        assert_eq!([value(&records, "search_mode"), value(&records, "preview_mode"), value(&records, "traur_enabled"),
+                    value(&records, "vt_key"), value(&records, "helper")], ["Fuzzy", "Compact", "On", "Configured", "/opt/bin/my-helper"]);
+        assert_eq!(value(&settings_records_with(&settings, false, true), "traur_enabled"), "On · not installed");
+        settings.set("traur_enabled", json!(false));
+        assert_eq!(value(&settings_records_with(&settings, false, true), "traur_enabled"), "Not installed");
+        settings.set("helper_enabled", json!(false));
+        assert!(!settings_records_with(&settings, true, true).iter().any(|r| r.id == "helper"));
     }
 }

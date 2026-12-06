@@ -24,8 +24,10 @@ pub enum Loaded<T> {
 /// What the open menu adds below the shortcuts every menu shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
-    /// Settings and the helper choice: nothing.
+    /// The helper choice and command syntax: nothing.
     Plain,
+    /// Settings: nothing; the values are on the list, the panel only describes the option.
+    Settings,
     /// Ctrl+O and Ctrl+A.
     Main,
     /// Filters, selection, package actions and AUR keys.
@@ -273,7 +275,7 @@ pub fn render(view: &View) -> Vec<Line<'static>> {
             }
         }
         Menu::Main => out.section("Menu", &[("Ctrl+O", "Open settings"), ("Ctrl+A", "Update system")]),
-        Menu::Plain => {}
+        Menu::Plain | Menu::Settings => {}
     }
     if let Some(error) = view.search_error {
         out.heading("AUR search unavailable");
@@ -289,7 +291,9 @@ pub fn render(view: &View) -> Vec<Line<'static>> {
     if record.kind == Kind::Menu {
         if !record.description.is_empty() || !record.help.is_empty() {
             out.heading(&text(&record.name));
-            out.paragraph(&record.description);
+            if view.menu != Menu::Settings {
+                out.paragraph(&record.description);
+            }
             out.paragraph(&record.help);
         }
         return out.lines;
@@ -368,6 +372,11 @@ mod tests {
         assert!(main.contains(&"Menu".to_string()));
         let tail = settings[end + 1..].join("\n");
         assert!(tail.find("First").unwrap() < tail.find("Value").unwrap() && tail.find("Value").unwrap() < tail.find("What it does").unwrap());
+        // Settings: the value is on the list; the panel only describes the option.
+        let described = plain(&view(Some(&entry), Menu::Settings));
+        assert_eq!(described[..=end], settings[..=end]);
+        let tail = described[end + 1..].join("\n");
+        assert!(tail.contains("First") && tail.contains("What it does") && !tail.contains("Value"));
     }
 
     #[test]
