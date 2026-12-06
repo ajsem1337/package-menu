@@ -15,23 +15,32 @@ Requires pacman and sudo. Optional: `paru`, `yay` or Aura 4+ for the AUR,
 `traur` (0.8.0+), `downgrade`, `xdg-utils`. Rust and Cargo are needed only to
 build from source.
 
-Install and update with pacman, from the PKGBUILDs in [`packaging/`](packaging)
-(they are not in the AUR):
+From the AUR, [`package-menu-bin`](https://aur.archlinux.org/packages/package-menu-bin)
+(the prebuilt x86_64 binary from
+[GitHub Releases](https://github.com/ajsem1337/package-menu/releases), checked
+against its SHA-256):
+
+```sh
+paru -S package-menu-bin    # or: yay -S package-menu-bin
+```
+
+`paru -Syu` and `yay -Syu` update it like any AUR package. package-menu has no
+updater of its own. Updates never touch settings in `~/.config/package-menu`.
+
+To build from source, use the PKGBUILDs in [`packaging/`](packaging) (not in
+the AUR); update with `git pull` and `makepkg -si` again:
 
 ```sh
 git clone https://github.com/ajsem1337/package-menu.git
-cd package-menu/packaging/package-menu-bin
+cd package-menu/packaging/package-menu   # or package-menu-git
 makepkg -si
 ```
 
 | Package | Source |
 | --- | --- |
-| `package-menu-bin` | Prebuilt x86_64 binary from [GitHub Releases](https://github.com/ajsem1337/package-menu/releases), checked against its SHA-256 |
-| `package-menu` | Release source, built with Cargo |
-| `package-menu-git` | Latest `main`, built with Cargo |
-
-To update, `git pull` and run `makepkg -si` again. package-menu has no updater
-of its own. Updates never touch settings in `~/.config/package-menu`.
+| `package-menu-bin` | AUR; prebuilt binary from GitHub Releases |
+| `package-menu` | `packaging/`; release source, built with Cargo |
+| `package-menu-git` | `packaging/`; latest `main`, built with Cargo |
 
 Without pacman, from a checkout:
 
@@ -144,6 +153,8 @@ cargo run
 Releases: pushing a `vX.Y.Z` tag that matches `VERSION` makes GitHub Actions
 test and build the release binary and create a **draft** release with the
 archive and its `SHA256SUMS`; nothing is public until the draft is published.
+Publishing it updates `package-menu-bin` in the AUR (version and SHA-256 from
+`SHA256SUMS`, regenerated `.SRCINFO`) and the copy in `packaging/`.
 
 MIT — [LICENSE](LICENSE) · [Omarchy attribution](LICENSE-OMARCHY).
 
