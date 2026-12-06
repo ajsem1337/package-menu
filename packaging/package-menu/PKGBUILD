@@ -15,7 +15,7 @@ optdepends=('downgrade: restore package versions from local caches'
 # Rust's linker cannot read. The release profile already links the program with LTO.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Added with updpkgsums once the v$pkgver release exists. Without them makepkg stops.
+sha256sums=('ecff517676e171b5f3c437067aa612a910aee6864070e48cdf4ecbc8f78afa4b')
 
 prepare() {
   cd "$pkgname-$pkgver"

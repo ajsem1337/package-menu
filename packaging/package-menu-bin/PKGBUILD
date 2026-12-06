@@ -15,8 +15,8 @@ provides=("$_pkgname=$pkgver")
 conflicts=("$_pkgname")
 options=('!strip' '!debug')
 source_x86_64=("$_pkgname-$pkgver-x86_64-linux.tar.gz::$url/releases/download/v$pkgver/$_pkgname-$pkgver-x86_64-linux.tar.gz")
-# Added with updpkgsums once the v$pkgver release exists (the same value as the
-# release's SHA256SUMS). Without them makepkg stops.
+# The value in the release's SHA256SUMS.
+sha256sums_x86_64=('6ec6d00d47b98367494f2911ff637f801b78f393eae83bb1f3fceb3b8f2f38f2')
 
 package() {
   cd "$_pkgname-$pkgver-x86_64-linux"
