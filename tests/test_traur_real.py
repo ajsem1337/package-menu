@@ -13,6 +13,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 
+app.PANEL_FILE = Path("/dev/null")  # Never the user's saved panel state.
+
 PACKAGE = "paru"  # Long-lived AUR package; its verdict is read from Traur, never assumed.
 
 

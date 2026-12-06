@@ -39,6 +39,9 @@ class InstallTests(unittest.TestCase):
             wrapper = Path(directory, "usr/bin/package-menu")
             self.assertTrue(wrapper.is_file())
             self.assertNotIn(directory, wrapper.read_text())
+            compiled = list(Path(directory, "usr/share/package-menu/__pycache__").glob("app.*.pyc"))
+            self.assertEqual(len(compiled), 1)
+            self.assertNotIn(directory.encode(), compiled[0].read_bytes())
             result = subprocess.run([str(wrapper), "--version"], check=True,
                                     capture_output=True, text=True)
             self.assertIn("package-menu", result.stdout)

@@ -21,6 +21,8 @@ import app
 
 @unittest.skipUnless(shutil.which("fzf"), "fzf is required")
 class TerminalTests(unittest.TestCase):
+    panel_file = None  # A test sets it to keep the panel state between two menus.
+
     def picker(self, keys, *, multi=False, empty=False, description="First action", steps=None, rows=40,
                term="xterm-256color"):
         with tempfile.TemporaryDirectory(prefix="package-menu-tui-") as directory:
@@ -36,6 +38,7 @@ class TerminalTests(unittest.TestCase):
                         os.environ.pop(name, None)
                     os.environ.update(TERM=term, SHELL="/bin/sh", XDG_CONFIG_HOME=str(root))
                     app.CONFIG_FILE = root / "package-menu/config.json"
+                    app.PANEL_FILE = self.panel_file or root / "state/panel"
                     app.configure_helper("pacman")
                     app.TRAUR_ENABLED = app.WRAPPER_ENABLED = False
                     records = [] if empty else app.menu_records([
@@ -113,6 +116,14 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(selected[1], "ctrl-o")
         self.assertEqual(selected[2], [])
         self.assertIn("No matching packages.", output)
+
+    def test_panel_width_and_visibility_outlive_the_menu_they_were_set_in(self):
+        self.panel_file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state/panel"
+        self.picker(b"\x1b[1;2D\x1bp\r")
+        self.assertEqual(self.panel_file.read_text(), "53 1\n")
+        # The next menu starts hidden; its first Alt+P shows the panel again.
+        _, output = self.picker(None, steps=[(b"First", b"\x1bp"), (b"Show or hide panel", b"\x1b[1;2C\r")])
+        self.assertEqual(self.panel_file.read_text(), "48 0\n")
 
     def test_resize_and_preview_modes_do_not_consume_the_selection(self):
         selected, _ = self.picker(b"\x1b[1;2D\x1bd\x1bb\x01\r", multi=True)

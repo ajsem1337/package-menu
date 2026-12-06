@@ -15,6 +15,8 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 
+app.PANEL_FILE = Path("/dev/null")  # Never the user's saved panel state.
+
 
 def selected(key):
     return "", "", [{"id": key}]
@@ -239,7 +241,7 @@ class HelperSettingsTests(unittest.TestCase):
                 command = app.frontend_command()
                 self.assertEqual(shlex.split(shlex.join(command)), command)
                 with patch.object(app.shutil, "which", return_value=helper), patch.object(app, "main"):
-                    app.run(command[3:])
+                    app.run(command[command.index("--aur-helper"):])
                 self.assertEqual(app.AUR_HELPER, "" if helper == "pacman" else helper)
                 if style == "custom":
                     self.assertEqual(app.HELPER_INSTALL_ARGS, ["install", "a b;$(literal)"])
@@ -508,7 +510,7 @@ class HelperSettingsTests(unittest.TestCase):
         app.PREVIEW_MODE = "summary"
         command = app.frontend_command()
         with patch.object(app.shutil, "which", return_value="/bin/paru"), patch.object(app, "main"):
-            app.run(command[3:])
+            app.run(command[command.index("--aur-helper"):])
         self.assertTrue(app.TRAUR_ENABLED)
         self.assertTrue(app.WRAPPER_ENABLED)
         self.assertNotIn("wrapper_command", app.frontend_command()[-1])

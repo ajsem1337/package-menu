@@ -1,33 +1,60 @@
 """Small fzf frontend. Package operations remain the package managers' responsibility."""
 
-import colorsys
-import datetime
-import getpass
-import hashlib
-import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import shlex
-import shutil
-import signal
 import subprocess
 import sys
-import tarfile
-import tempfile
 import textwrap
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
+
+
+class Lazy:
+    """A module loaded on first use.
+
+    fzf starts this program again for every panel refresh; that process needs
+    few of the modules the menus use, and importing them all tripled its start.
+    """
+
+    def __init__(self, name):
+        self.__dict__["_name"] = name
+
+    def _load(self):
+        return __import__(self._name)  # The top-level package, with the submodule loaded.
+
+    def __getattr__(self, attribute):
+        return getattr(self._load(), attribute)
+
+    def __setattr__(self, attribute, value):
+        setattr(self._load(), attribute, value)
+
+    def __delattr__(self, attribute):
+        delattr(self._load(), attribute)
+
 
 HOME = Path.home()
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent))
-import guard  # noqa: E402  The bundled makepkg gate; shares Traur's confirmation rules.
+colorsys, datetime, getpass, hashlib, io, shlex, shutil, signal, tarfile, tempfile, time = map(Lazy, (
+    "colorsys", "datetime", "getpass", "hashlib", "io", "shlex", "shutil", "signal", "tarfile", "tempfile", "time"))
+urllib = Lazy("urllib.request")
+guard = Lazy("guard")  # The bundled makepkg gate; shares Traur's confirmation rules.
 VT_KEY = HOME / ".config/package-menu/virustotal.key"
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "package-menu/config.json"
+# Width and visibility of the right panel: one panel for every menu, kept between runs.
+PANEL_FILE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "package-menu/panel"
+# fzf runs this on Alt+P and Shift+Left/Right; a shell is ~50 ms quicker to start than this program.
+PANEL_SCRIPT = """f=$1; s=48; h=0
+[ -r "$f" ] && read -r s h <"$f"
+case $s in 2[5-9]|[3-6][0-9]|7[0-5]) ;; *) s=48 ;; esac
+case $2 in
+toggle) [ "$h" = 1 ] && h=0 || h=1; action=toggle-preview ;;
+*) s=$((s + $2)); [ "$s" -lt 25 ] && s=25; [ "$s" -gt 75 ] && s=75
+   h=0; action="change-preview-window(right,$s%,wrap)+refresh-preview" ;;
+esac
+mkdir -p "$(dirname "$f")" && printf '%s %s\n' "$s" "$h" >"$f"
+printf '%s\n' "$action"
+"""
 NAME = re.compile(r"[A-Za-z0-9@._+-]+")
 MAX_BATCH = 50
 AUR_HELPER = ""
@@ -158,7 +185,8 @@ def save_settings(settings):
 
 def frontend_command(*args):
     # fzf callbacks run in separate processes; retain the chosen helper there too.
-    command = [sys.executable, "-I", str(HERE), "--aur-helper", AUR_HELPER or "pacman",
+    command = [sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); import app; app.cli()",
+               str(HERE.parent), "--aur-helper", AUR_HELPER or "pacman",
                "--helper-style", HELPER_STYLE]
     if HELPER_STYLE == "custom":
         command += ["--helper-install-args", json.dumps(HELPER_INSTALL_ARGS),
@@ -470,20 +498,36 @@ def clear_console():
         print("\033[2J\033[3J\033[H", end="", flush=True)
 
 
-def resize_preview(path, delta):
-    if delta not in (-5, 5):
-        raise Error("Invalid preview resize step.")
-    path = Path(path)
-    size = max(25, min(75, int(path.read_text()) + delta))
-    path.write_text(str(size))
-    return f"change-preview-window(right,{size}%,wrap)+refresh-preview"
+def panel_state():
+    """(width in percent, hidden) as the last menu or the last run left it."""
+    try:
+        size, hidden = PANEL_FILE.read_text().split()
+        if 25 <= int(size) <= 75 and hidden in ("0", "1"):
+            return int(size), hidden == "1"
+    except (OSError, ValueError):
+        pass
+    return 48, False
+
+
+def find_record(database, identifier):
+    """One record of the catalog, without decoding the other 25 thousand."""
+    content = Path(database).read_text()
+    start = content.find(json.dumps(identifier) + ": {")
+    if start >= 0:
+        try:
+            record, _ = json.JSONDecoder().raw_decode(content, start + len(json.dumps(identifier)) + 2)
+            if isinstance(record, dict) and record.get("id") == identifier:
+                return record
+        except ValueError:
+            pass
+    return json.loads(content).get(identifier)
 
 
 def preview_mode(database, mode, identifier=None):
     if mode not in ("details", "recipe"):
         raise Error("Invalid preview mode.")
     if mode == "recipe" and identifier is not None:
-        record = json.loads(Path(database).read_text()).get(identifier)
+        record = find_record(database, identifier)
         if not is_aur_package(record):
             return "refresh-preview"
     path = Path(database).parent / "preview-mode"
@@ -536,13 +580,15 @@ def picker(records, title, query="", multi=True, preview=True, searchable=True, 
             }))
             # {q} also runs the panel when the result list is empty.
             command = shlex.join(frontend_command("--preview", str(database), "--shortcuts")) + " {1} {q}"
-            size_file = Path(directory) / "preview-size"
-            size_file.write_text("48")
-            resize = shlex.join(frontend_command("--resize-preview", str(size_file)))
+            size, hidden = panel_state()
+            script = Path(directory) / "panel.sh"
+            script.write_text(PANEL_SCRIPT)
+            panel = "transform:" + shlex.join(["/bin/sh", str(script), str(PANEL_FILE)]) + " "
             mode = shlex.join(frontend_command("--preview-mode", str(database)))
-            args += ["--preview=" + command, "--preview-window=right,48%,wrap", "--bind=alt-p:toggle-preview",
+            args += ["--preview=" + command, f"--preview-window=right,{size}%,wrap" + (",hidden" if hidden else ""),
+                     "--bind=alt-p:" + panel + "toggle",
                      "--bind=shift-up:preview-up,shift-down:preview-down",
-                     "--bind=shift-left:transform(" + resize + " 5),shift-right:transform(" + resize + " -5)"]
+                     "--bind=shift-left:" + panel + "5", "--bind=shift-right:" + panel + "-5"]
             if multi:
                 args += ["--bind=alt-d:transform(" + mode + " details),alt-b:transform(" + mode + " recipe {1})"]
         else:
@@ -609,18 +655,23 @@ def preview_package_fields(fields, mode, palette=None):
     order = ["Version", "Description", "URL", "Architecture", "Licenses", "Groups",
              "Provides", "Depends On", "Optional Deps", "Required By", "Optional For",
              "Conflicts With", "Replaces", "Download Size", "Installed Size", "Packager",
-             "Maintainer", "Votes", "Popularity", "AUR version", "Status", "Make Deps",
-             "Check Deps", "Package Base", "Keywords", "Build Date", "Install Date",
-             "Install Reason", "Install Script", "Validated By", "Submitted", "Modified",
-             "Package URL"]
+             "Build Date", "Install Date", "Install Reason", "Install Script", "Validated By"]
+    aur = ["Maintainer", "Votes", "Popularity", "AUR version", "Status", "Make Deps",
+           "Check Deps", "Package Base", "Keywords", "Submitted", "Modified", "Package URL"]
     if mode != "details":
         order = ["Version", "Description", "Licenses", "Depends On", "Installed Size",
-                 "Packager", "Required By", "Maintainer", "Votes", "Popularity", "AUR version", "Status"]
+                 "Packager", "Required By"]
+        aur = aur[:5]
     selected = [(key, fields[key]) for key in order if key in fields]
     if mode == "details":
         selected += [(key, value) for key, value in fields.items()
-                     if key not in order and key not in ("Name", "Repository", "Installed From")]
+                     if key not in order and key not in aur and key not in ("Name", "Repository", "Installed From")]
     preview_fields(selected, palette)
+    selected = [(key, fields[key]) for key in aur if key in fields]
+    if selected:
+        if palette is not None:
+            panel_heading("AUR", palette)
+        preview_fields(selected, palette)
 
 
 def preview_aur(directory, record, mode, local_fields=None, palette=None):
@@ -692,15 +743,19 @@ def preview_shortcuts(directory, record, palette=None):
         panel_heading(title, palette)
         panel_rows(rows, palette)
 
+    # The same in every menu.
     print(panel_text("KEYBOARD SHORTCUTS", palette, bold=True))
-    navigation = [
+    section("Navigation", [
         ("↑ / ↓", "Move through list"),
-        ("Enter", "Confirm selection" if panel["multi"] else "Open selected action"),
+        ("Enter", "Confirm"),
         ("Esc", "Go back"),
-    ]
-    if panel["global_shortcuts"]:
-        navigation.append(("Ctrl+O", "Open settings"))
-    section("Navigation", navigation)
+    ])
+    section("Panel", [
+        ("Alt+P", "Show or hide panel"),
+        ("Shift+←/→", "Resize panel"),
+        ("Shift+↑/↓", "Scroll panel"),
+    ])
+    # What the open menu adds.
     if panel["multi"]:
         section("Selection", [
             ("Tab", "Toggle item and move down"),
@@ -708,35 +763,31 @@ def preview_shortcuts(directory, record, palette=None):
             ("Ctrl+A", "Select all matching packages"),
             ("Ctrl+D", "Clear selected matches"),
         ])
+        section("Packages", ([("Ctrl+O", "Open settings")] if panel["global_shortcuts"] else [])
+                + [("Alt+D", "Toggle full package details")])
+        if is_aur_package(record):
+            section("AUR", [("Alt+B", "View AUR PKGBUILD")] + ([("Alt+T", "Run Traur audit")] if TRAUR_ENABLED else []))
     elif panel["global_shortcuts"]:
-        section("System", [("Ctrl+A", "Update system")])
-    panel_keys = [("Alt+P", "Show or hide panel")]
-    if panel["multi"]:
-        panel_keys.append(("Alt+D", "Toggle full package details"))
-    panel_keys += [
-        ("Shift+←/→", "Resize panel"),
-        ("Shift+↑/↓", "Scroll panel"),
-    ]
-    section("Panel", panel_keys)
-    if panel["multi"] and is_aur_package(record):
-        section("AUR", [("Alt+B", "View AUR PKGBUILD")] + ([("Alt+T", "Run Traur audit")] if TRAUR_ENABLED else []))
+        section("Menu", [("Ctrl+O", "Open settings"), ("Ctrl+A", "Update system")])
     error_file = directory / "search-error.txt"
     if error_file.exists():
         panel_heading("AUR search unavailable", palette)
         width = max(24, int(os.environ.get("FZF_PREVIEW_COLUMNS", "80")))
         print(textwrap.fill(text(error_file.read_text()), width=width,
                             initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
-    if record and record["kind"] == "menu" and record.get("description"):
-        print("\n" + text(record["name"]))
+    if record and record["kind"] == "menu" and (record.get("description") or record.get("help")):
+        panel_heading(text(record["name"]), palette)
         width = max(24, int(os.environ.get("FZF_PREVIEW_COLUMNS", "80")))
-        print(textwrap.fill(text(record["description"]), width=width,
-                            initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
+        for paragraph in (record.get("description"), record.get("help")):
+            if paragraph:
+                print(textwrap.fill(text(paragraph), width=width,
+                                    initial_indent="  ", subsequent_indent="  ", break_on_hyphens=False))
     print(flush=True)
 
 
 def preview(database, identifier, show_shortcuts=False):
     directory = Path(database).parent
-    record = json.loads(Path(database).read_text()).get(identifier)
+    record = find_record(database, identifier)
     palette = panel_palette() if show_shortcuts else None
     if show_shortcuts:
         preview_shortcuts(directory, record, palette)
@@ -1431,8 +1482,9 @@ def browse(action):
 
 
 def menu_records(choices):
-    return [{"id": key, "name": name, "source": "", "description": description, "kind": "menu"}
-            for key, name, description in choices]
+    # (id, name, current value or short note[, what the entry does]); the panel shows both.
+    return [{"id": key, "name": name, "source": "", "description": description, "kind": "menu",
+             "help": "".join(extra)} for key, name, description, *extra in choices]
 
 
 def helper_menu():
@@ -1440,10 +1492,11 @@ def helper_menu():
     choices = menu_records([
         ("auto", "Automatic", "Use installed paru, yay or Aura; otherwise pacman"),
         ("pacman", "Pacman only", "Repository packages; AUR disabled"),
-        ("paru", "Paru", ""),
-        ("yay", "Yay", ""),
-        ("aura", "Aura 4+", ""),
-        ("custom", "Custom helper", "Executable and command syntax"),
+        ("paru", "Paru", "Install and update AUR packages with paru"),
+        ("yay", "Yay", "Install and update AUR packages with yay"),
+        ("aura", "Aura 4+", "Install and update AUR packages with aura -A"),
+        ("custom", "Custom helper", "Executable and command syntax",
+         "Asks for the executable, then for paru/yay syntax, Aura syntax or your own install and update arguments."),
     ])
     selected = picker(choices, "Settings — AUR helper", multi=False, searchable=False)
     if selected is None or not selected[2]:
@@ -1479,22 +1532,37 @@ def helper_menu():
 
 def settings_records(settings):
     def toggle(key, label):
-        return (key, ("[x] " if settings[key] else "[ ] ") + label, "")
+        return ("[x] " if settings[key] else "[ ] ") + label
 
-    choices = [toggle("helper_enabled", "Use AUR helper")]
+    choices = [("helper_enabled", toggle("helper_enabled", "Use AUR helper"),
+                "On" if settings["helper_enabled"] else "Off",
+                "Search, install and update AUR packages through an AUR helper. Off: repository packages only, with pacman.")]
     if settings["helper_enabled"]:
-        choices.append(("helper", "AUR helper settings", text(settings["helper"])))
+        choices.append(("helper", "AUR helper settings", text(settings["helper"]),
+                        "Choose the helper: automatic, paru, yay, Aura 4+ or a custom command."))
+    traur_help = ("Scans each AUR package with the system traur before it is installed or updated, shows the "
+                  "report and follows the verdict: Trusted and Ok proceed, anything else asks first. Off: nothing "
+                  "is scanned or blocked.")
     if traur_available():
-        choices.append(("traur_enabled", toggle("traur_enabled", "Use Traur")[1], "Scan AUR packages before install/update"))
+        choices.append(("traur_enabled", toggle("traur_enabled", "Use Traur"),
+                        "Scan AUR packages before install/update", traur_help))
     elif settings["traur_enabled"]:
-        choices.append(("traur_enabled", "[x] Use Traur", "Scanner missing: AUR operations are blocked. Enter turns it off"))
+        choices.append(("traur_enabled", "[x] Use Traur",
+                        "Scanner missing: AUR operations are blocked. Enter turns it off", traur_help))
     else:
-        choices.append(("traur_enabled", "[ ] Use Traur", "Unavailable: traur is not installed (optional)"))
+        choices.append(("traur_enabled", "[ ] Use Traur", "Unavailable: traur is not installed (optional)", traur_help))
     if settings["traur_enabled"]:
-        choices.append(("wrapper_enabled", toggle("wrapper_enabled", "Use makepkg wrapper")[1], "Build-time recipe gate (Paru/yay)"))
+        choices.append(("wrapper_enabled", toggle("wrapper_enabled", "Use makepkg wrapper"),
+                        "Build-time recipe gate (Paru/yay)",
+                        "Runs the helper with the bundled makepkg wrapper, which scans every recipe at build time, "
+                        "dependencies included. Used only inside package-menu; the system makepkg and the helper "
+                        "configuration stay untouched."))
     key_status = "Environment" if os.environ.get("VT_API_KEY", "").strip() else "Configured" if VT_KEY.is_file() else "Not set"
-    choices += [("vt_key", "VirusTotal API key", key_status),
-                ("preview_mode", "Package details", "Expanded" if settings["preview_mode"] == "details" else "Compact"),
+    choices += [("vt_key", "VirusTotal API key", key_status,
+                 "Key for VirusTotal hash lookups, entered hidden and saved with mode 0600. VT_API_KEY overrides "
+                 "it. Files are never uploaded."),
+                ("preview_mode", "Package details", "Expanded" if settings["preview_mode"] == "details" else "Compact",
+                 "How much the panel shows for a package by default. Alt+D switches it for the open list."),
                 ("back", "Back", "")]
     return menu_records(choices)
 
@@ -1652,8 +1720,6 @@ def run(argv):
         print(preview_mode(argv[1], argv[2], argv[3] if len(argv) == 4 else None))
     elif len(argv) == 3 and argv[0] == "--search":
         merged_search(argv[1], argv[2])
-    elif len(argv) == 3 and argv[0] == "--resize-preview":
-        print(resize_preview(argv[1], int(argv[2])))
     elif len(argv) >= 2 and argv[0] == "--list":
         print(json.dumps(catalog(argv[1], " ".join(argv[2:])), ensure_ascii=True))
     elif not argv:

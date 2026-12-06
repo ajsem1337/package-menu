@@ -15,6 +15,10 @@ import urllib.error
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 
+REAL_RUN = subprocess.run
+
+app.PANEL_FILE = Path("/dev/null")  # Never the user's saved panel state.
+
 
 def package(name="example", kind="repo", source="cachyos-v3"):
     return {"id": f"{source}/{name}", "name": name, "source": source, "version": "1.0-1", "kind": kind}
@@ -81,11 +85,11 @@ class PackageMenuTests(unittest.TestCase):
             main.assert_called_once_with()
         command = app.frontend_command("--preview", "/tmp/catalog.json")
         self.assertEqual(shlex.split(shlex.join(command)), command)
-        self.assertEqual(command[3:5], ["--aur-helper", helper])
+        self.assertEqual(command[5:7], ["--aur-helper", helper])
         with patch.object(app, "capture", return_value=""), patch.object(app.subprocess, "run", return_value=subprocess.CompletedProcess([], 130, "")) as run:
             app.picker([], "Install", merged=True)
         args = run.call_args.args[0]
-        for option in ("--bind=start:", "--preview=", "--bind=shift-left:"):
+        for option in ("--bind=start:", "--preview=", "--bind=alt-d:"):
             self.assertTrue(any(arg.startswith(option) and shlex.quote(helper) in arg for arg in args))
 
     def test_helper_validation_rejects_empty_control_characters_and_options(self):
@@ -169,19 +173,57 @@ class PackageMenuTests(unittest.TestCase):
             app.preview_shortcuts(database.parent, record)
         output = captured.getvalue()
         plain = plain_preview(output)
-        groups = ("Navigation", "Selection", "Panel", "AUR")
+        groups = ("Navigation", "Panel", "Selection", "Packages", "AUR")
         self.assertEqual(sorted(groups, key=plain.index), list(groups))
         rows = shortcut_rows(output)
         self.assertEqual(list(rows), [
-            "↑ / ↓", "Enter", "Esc", "Ctrl+O",
-            "Tab", "Shift+Tab", "Ctrl+A", "Ctrl+D",
-            "Alt+P", "Alt+D", "Shift+←/→", "Shift+↑/↓", "Alt+B", "Alt+T",
+            "↑ / ↓", "Enter", "Esc", "Alt+P", "Shift+←/→", "Shift+↑/↓",
+            "Tab", "Shift+Tab", "Ctrl+A", "Ctrl+D", "Ctrl+O", "Alt+D", "Alt+B", "Alt+T",
         ])
         self.assertNotIn("·", plain)
         self.assertNotIn("—", plain)
         self.assertNotIn("Alt+T", rows["Alt+B"])
         self.assertNotIn("Esc", rows["Enter"])
         self.assertNotIn("Ctrl+D", rows["Ctrl+A"])
+
+    def test_every_menu_starts_with_the_same_panel_and_adds_its_own_below(self):
+        record = app.menu_records([("first", "First", "Value", "What it does")])[0]
+        default = None
+        for multi, shortcuts, extra in ((False, False, None), (False, True, "Menu"), (True, True, "Selection")):
+            with self.subTest(multi=multi, shortcuts=shortcuts), preview_catalog(record) as database:
+                (database.parent / "panel.json").write_text(json.dumps({"multi": multi, "global_shortcuts": shortcuts}))
+                with contextlib.redirect_stdout(io.StringIO()) as captured:
+                    app.preview_shortcuts(database.parent, record)
+                plain = plain_preview(captured.getvalue())
+                head, rest = plain[:plain.index("Scroll panel")], plain[plain.index("Scroll panel"):]
+                default = default or head
+                self.assertEqual(head, default)
+                self.assertEqual(list(shortcut_rows(head)), ["↑ / ↓", "Enter", "Esc", "Alt+P", "Shift+←/→", "Shift+↑/↓"])
+                if extra:
+                    self.assertIn(extra, rest.splitlines())
+                self.assertLess(rest.index("Value"), rest.index("What it does"))
+
+    def test_every_setting_explains_what_it_does(self):
+        settings = {"helper_enabled": True, "helper": "paru", "traur_enabled": True, "wrapper_enabled": False,
+                    "preview_mode": "details"}
+        for available in (True, False):
+            with patch.object(app, "traur_available", return_value=available):
+                records = app.settings_records(settings)
+            self.assertEqual([record["id"] for record in records if not record["help"]], ["back"])
+        self.assertEqual({record["id"] for record in records},
+                         {"helper_enabled", "helper", "traur_enabled", "wrapper_enabled", "vt_key", "preview_mode", "back"})
+
+    def test_repository_and_aur_details_share_one_layout_with_aur_facts_below(self):
+        common = {"Version": "1", "Description": "d", "URL": "u", "Licenses": ["MIT"], "Depends On": ["glibc"]}
+        aur = {"Maintainer": "alice", "Votes": 3, "Popularity": 0.5, "Package Base": "base"}
+        outputs = []
+        for fields in (common, {**aur, **common}):
+            with contextlib.redirect_stdout(io.StringIO()) as captured:
+                app.preview_package_fields(fields, "details", app.panel_palette())
+            outputs.append(plain_preview(captured.getvalue()))
+        self.assertTrue(outputs[1].startswith(outputs[0]))
+        labels = [line.split()[0] for line in outputs[1][len(outputs[0]):].splitlines() if line.strip()]
+        self.assertEqual(labels, ["AUR", "Maintainer", "Votes", "Popularity", "Package"])
 
     def test_aur_shortcuts_are_visible_only_for_the_focused_aur_package(self):
         cases = [
@@ -465,8 +507,8 @@ class PackageMenuTests(unittest.TestCase):
         self.assertEqual(selected, ("steam", "", records))
         self.assertIn("--no-hscroll", run.call_args.args[0])
         self.assertIn("--no-separator", run.call_args.args[0])
-        self.assertTrue(any("shift-left:transform(" in arg and "shift-right:transform(" in arg
-                            for arg in run.call_args.args[0]))
+        self.assertTrue(any(arg.startswith("--bind=shift-left:transform:") for arg in run.call_args.args[0]))
+        self.assertTrue(any(arg.startswith("--bind=shift-right:transform:") for arg in run.call_args.args[0]))
         self.assertNotIn("--no-input", run.call_args.args[0])
         self.assertTrue(any(arg.endswith(" {1} {q}") for arg in run.call_args.args[0]))
         header = next(arg for arg in run.call_args.args[0] if arg.startswith("--header="))
@@ -475,18 +517,61 @@ class PackageMenuTests(unittest.TestCase):
         self.assertTrue(any("--shortcuts" in arg for arg in run.call_args.args[0]))
         self.assertNotIn("A–Z per source", header)
 
-    def test_preview_resize_moves_divider_in_both_directions_and_stops_at_limits(self):
+    def panel_key(self, script, state, key):
+        return REAL_RUN(["/bin/sh", str(script), str(state), key], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+
+    def test_every_menu_and_every_run_opens_the_panel_as_it_was_left(self):
+        def fzf(args, **_):
+            bind = next(arg for arg in args if arg.startswith("--bind=shift-left:transform:"))
+            _, script, state, key = shlex.split(bind.split("transform:", 1)[1])
+            self.assertEqual((state, key), (str(app.PANEL_FILE), "5"))
+            self.panel_key(script, state, "5")
+            self.panel_key(script, state, "toggle")
+            return subprocess.CompletedProcess(args, 130, "")
+
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state/package-menu/panel"
+        with patch.object(app, "PANEL_FILE", state), patch.object(app.subprocess, "run", side_effect=fzf) as run:
+            app.picker([], "Packages", multi=False, searchable=False, global_shortcuts=True)
+            app.picker([], "Settings", multi=False, searchable=False)
+            app.picker([], "Find & install")
+            windows = [next(arg for arg in call.args[0] if arg.startswith("--preview-window="))
+                       for call in run.call_args_list]
+            self.assertEqual(app.panel_state(), (63, True))  # What the next run starts with.
+        self.assertEqual(windows, ["--preview-window=right,48%,wrap", "--preview-window=right,53%,wrap,hidden",
+                                   "--preview-window=right,58%,wrap,hidden"])
+
+    def test_panel_keys_resize_within_limits_show_a_hidden_panel_and_survive_a_broken_file(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "preview-size"
-            path.write_text("48")
-            self.assertEqual(app.resize_preview(path, 5), "change-preview-window(right,53%,wrap)+refresh-preview")
-            self.assertEqual(app.resize_preview(path, -5), "change-preview-window(right,48%,wrap)+refresh-preview")
-            for _ in range(20):
-                app.resize_preview(path, 5)
-            self.assertEqual(path.read_text(), "75")
-            for _ in range(20):
-                app.resize_preview(path, -5)
-            self.assertEqual(path.read_text(), "25")
+            script, state = Path(directory) / "panel.sh", Path(directory) / "panel"
+            script.write_text(app.PANEL_SCRIPT)
+            self.assertEqual(self.panel_key(script, state, "5"), "change-preview-window(right,53%,wrap)+refresh-preview")
+            self.assertEqual(self.panel_key(script, state, "-5"), "change-preview-window(right,48%,wrap)+refresh-preview")
+            self.assertEqual(self.panel_key(script, state, "toggle"), "toggle-preview")
+            self.assertEqual(state.read_text(), "48 1\n")
+            for _ in range(8):
+                self.panel_key(script, state, "5")
+            self.assertEqual(state.read_text(), "75 0\n")
+            for _ in range(12):
+                self.panel_key(script, state, "-5")
+            self.assertEqual(state.read_text(), "25 0\n")
+            for broken in ("", "999 1\n", "x; rm -rf /\n", "48\n"):
+                state.write_text(broken)
+                with patch.object(app, "PANEL_FILE", state):
+                    self.assertEqual(app.panel_state(), (48, False))
+                self.assertEqual(self.panel_key(script, state, "5"), "change-preview-window(right,53%,wrap)+refresh-preview")
+
+    def test_one_record_is_found_without_decoding_the_catalog(self):
+        records = {name: {"id": name, "name": name, "kind": "repo", "description": 'has "id": {"x": 1} inside'}
+                   for name in ("core/bash", "name", "id", "extra/zsh", 'odd"name')}
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "catalog.json"
+            database.write_text(json.dumps(records))
+            with patch.object(app.json, "loads", side_effect=AssertionError("decoded the whole catalog")):
+                for name, record in records.items():
+                    self.assertEqual(app.find_record(database, name), record)
+            self.assertIsNone(app.find_record(database, "missing"))
+            database.write_text(json.dumps({"a": {"id": "other"}}, separators=(",", ":")))
+            self.assertEqual(app.find_record(database, "a"), {"id": "other"})
 
     def test_main_menu_has_no_search_input(self):
         with patch.object(app.subprocess, "run", return_value=subprocess.CompletedProcess([], 130, "")) as run:
