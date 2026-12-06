@@ -1,22 +1,32 @@
 PREFIX ?= /usr/local
 DESTDIR ?=
-PYTHON ?= python3
+CARGO ?= cargo
+# The program to install: the release build, or a prebuilt binary (BIN=path).
+BIN ?= target/release/package-menu
 
-.PHONY: install test run
+.PHONY: all build test install uninstall run
 
-install:
-	install -Dm644 app.py "$(DESTDIR)$(PREFIX)/share/package-menu/app.py"
-	install -Dm644 guard.py "$(DESTDIR)$(PREFIX)/share/package-menu/guard.py"
-	install -Dm755 makepkg-wrapper "$(DESTDIR)$(PREFIX)/share/package-menu/makepkg-wrapper"
-	install -Dm644 VERSION "$(DESTDIR)$(PREFIX)/share/package-menu/VERSION"
-	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/package-menu/LICENSE"
-	install -Dm644 LICENSE-OMARCHY "$(DESTDIR)$(PREFIX)/share/licenses/package-menu/LICENSE-OMARCHY"
-	install -Dm755 bin/package-menu "$(DESTDIR)$(PREFIX)/bin/package-menu"
-	# The panel is a new process per refresh; cached bytecode keeps its start short.
-	$(PYTHON) -m compileall -q -d "$(PREFIX)/share/package-menu" "$(DESTDIR)$(PREFIX)/share/package-menu"
+all: build
+
+build:
+	$(CARGO) build --release --locked
 
 test:
-	$(PYTHON) -B -m unittest discover -s tests -v
+	$(CARGO) test --locked --features test-hooks
+
+# Installs files only. Settings in ~/.config/package-menu are never touched.
+install:
+	install -Dm755 "$(BIN)" "$(DESTDIR)$(PREFIX)/bin/package-menu"
+	install -dm755 "$(DESTDIR)$(PREFIX)/share/package-menu"
+	# The makepkg gate for yay is the same program under another name.
+	ln -sfn ../../bin/package-menu "$(DESTDIR)$(PREFIX)/share/package-menu/makepkg-wrapper"
+	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/package-menu/LICENSE"
+	install -Dm644 LICENSE-OMARCHY "$(DESTDIR)$(PREFIX)/share/licenses/package-menu/LICENSE-OMARCHY"
+
+uninstall:
+	rm -f "$(DESTDIR)$(PREFIX)/bin/package-menu" "$(DESTDIR)$(PREFIX)/share/package-menu/makepkg-wrapper"
+	rm -rf "$(DESTDIR)$(PREFIX)/share/licenses/package-menu"
+	-rmdir "$(DESTDIR)$(PREFIX)/share/package-menu"
 
 run:
-	$(PYTHON) -I app.py
+	$(CARGO) run --

@@ -1,0 +1,24 @@
+[package]
+name = "package-menu"
+version = "1.3.4"
+edition = "2024"
+license = "MIT"
+description = "TUI for managing Arch Linux system packages"
+
+[dependencies]
+crossterm = "0.29"
+libc = "0.2"
+nucleo = "0.5"
+ratatui = "0.30"
+serde_json = "1"
+sha2 = "0.11"
+ureq = "3"
+
+[features]
+# Stand-ins for makepkg and the AUR, used by the end-to-end tests (make test). Never in a release.
+test-hooks = []
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
