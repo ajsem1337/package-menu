@@ -5,22 +5,35 @@
 TUI for Arch Linux packages: pacman, AUR helpers, Traur, downgrade, VirusTotal.
 Inspired by [Omarchy](https://omarchy.org). One Rust program (Ratatui, Nucleo).
 
+Version 2 replaces the Python and fzf version, which stays unmaintained on the
+[`legacy-python`](https://github.com/ajsem1337/package-menu/tree/legacy-python)
+branch. Changes: [CHANGELOG.md](CHANGELOG.md).
+
 ## Install
 
-Installation and updates go through pacman. Your settings in
-`~/.config/package-menu` are never touched by an install or update.
+Requires pacman and sudo. Optional: `paru`, `yay` or Aura 4+ for the AUR,
+`traur` (0.8.0+), `downgrade`, `xdg-utils`. Rust and Cargo are needed only to
+build from source.
+
+Install and update with pacman, from the PKGBUILDs in [`packaging/`](packaging)
+(they are not in the AUR):
+
+```sh
+git clone https://github.com/ajsem1337/package-menu.git
+cd package-menu/packaging/package-menu-bin
+makepkg -si
+```
 
 | Package | Source |
 | --- | --- |
-| `package-menu-bin` | Prebuilt binary from GitHub Releases, checked against its SHA-256 |
-| `package-menu` | Release source, built locally with Cargo |
-| `package-menu-git` | Latest `main`, built locally with Cargo |
+| `package-menu-bin` | Prebuilt x86_64 binary from [GitHub Releases](https://github.com/ajsem1337/package-menu/releases), checked against its SHA-256 |
+| `package-menu` | Release source, built with Cargo |
+| `package-menu-git` | Latest `main`, built with Cargo |
 
-The PKGBUILDs are in [`packaging/`](packaging). Rust and Cargo are needed only
-to build. Runtime needs pacman; optional: `paru`/`yay`/Aura, `traur`,
-`downgrade`, `xdg-utils`.
+To update, `git pull` and run `makepkg -si` again. package-menu has no updater
+of its own. Updates never touch settings in `~/.config/package-menu`.
 
-From a checkout, for a personal install:
+Without pacman, from a checkout:
 
 ```sh
 make
@@ -28,7 +41,18 @@ make install PREFIX="$HOME/.local"   # ~/.local/bin must be on PATH
 ```
 
 `PREFIX`, `DESTDIR` and `BIN` (a prebuilt binary) are supported; `make uninstall`
-removes the files again. package-menu has no updater of its own.
+removes the files again.
+
+### Upgrading from 1.x
+
+Settings, panel state and the VirusTotal key carry over. The 1.x **Update
+package-menu** entry cannot install 2.0; it stops without changing anything.
+
+- Installed with pacman (`package-menu-git`): install one of the packages above;
+  pacman replaces the old package.
+- Installed with `make install`: run `make install` for 2.0 with the same
+  `PREFIX`, then remove the 1.x files it leaves behind:
+  `rm -rf "$PREFIX"/share/package-menu/{app.py,guard.py,VERSION,__pycache__}`.
 
 ## Menu
 
@@ -53,8 +77,7 @@ AUR search starts after two characters; repository packages filter locally.
 
 ## Settings
 
-Stored in `$XDG_CONFIG_HOME/package-menu/config.json`, shared with the Python
-version.
+Stored in `$XDG_CONFIG_HOME/package-menu/config.json`, the same file 1.x used.
 
 | Setting | Effect |
 | --- | --- |

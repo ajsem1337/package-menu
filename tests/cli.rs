@@ -189,10 +189,12 @@ impl Terminal {
         command.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
         unsafe {
             command.pre_exec(|| {
-                // The pseudo-terminal becomes the controlling terminal, as in a real session.
+                // The pseudo-terminal becomes the controlling terminal, as in a real session,
+                // where Ctrl+C is not ignored (CI and background jobs may ignore it).
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
                 Ok(())
             });
         }

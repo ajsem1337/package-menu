@@ -1,13 +1,13 @@
 # Maintainer: ajsem <https://github.com/ajsem1337>
 pkgname=package-menu-bin
 _pkgname=package-menu
-pkgver=1.3.4
+pkgver=2.0.0
 pkgrel=1
 pkgdesc='TUI for managing Arch Linux system packages (prebuilt binary)'
 arch=('x86_64')
 url='https://github.com/ajsem1337/package-menu'
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'pacman')
+depends=('gcc-libs' 'glibc' 'pacman' 'sudo')
 optdepends=('downgrade: restore package versions from local caches'
             'traur: check AUR packages before they are built'
             'xdg-utils: open VirusTotal reports')
