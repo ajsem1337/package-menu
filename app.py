@@ -38,7 +38,6 @@ sys.path.insert(0, str(HERE.parent))
 colorsys, datetime, getpass, hashlib, io, shlex, shutil, signal, tarfile, tempfile, time = map(Lazy, (
     "colorsys", "datetime", "getpass", "hashlib", "io", "shlex", "shutil", "signal", "tarfile", "tempfile", "time"))
 urllib = Lazy("urllib.request")
-guard = Lazy("guard")  # The bundled makepkg gate; shares Traur's confirmation rules.
 VT_KEY = HOME / ".config/package-menu/virustotal.key"
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "package-menu/config.json"
 # Width and visibility of the right panel: one panel for every menu, kept between runs.
@@ -62,10 +61,8 @@ HELPER_STYLE = "pacman"
 HELPER_INSTALL_ARGS = ["-S", "--needed", "--aur", "--"]
 HELPER_UPDATE_ARGS = ["-Syu"]
 TRAUR_ENABLED = False
-WRAPPER_ENABLED = False
 BUNDLED_WRAPPER = HERE.parent / "makepkg-wrapper"
 PREVIEW_MODE = "details"
-LAST_SKIPPED = []
 GITHUB_SOURCE_ARCHIVE = "https://codeload.github.com/ajsem1337/package-menu/tar.gz/refs/heads/main"
 MAX_UPDATE_ARCHIVE_SIZE = 25 * 1024 * 1024
 MAX_UPDATE_FILE_SIZE = 1024 * 1024
@@ -118,7 +115,7 @@ def configure_helper(value, style="auto", install_args=None, update_args=None):
 def read_settings():
     settings = {"helper_enabled": False, "helper": "paru", "style": "auto",
                 "install_args": ["-S", "--needed", "--aur", "--"], "update_args": ["-Syu"],
-                "traur_enabled": False, "wrapper_enabled": False, "preview_mode": "details"}
+                "traur_enabled": False, "preview_mode": "details"}
     if CONFIG_FILE.exists():
         try:
             saved = json.loads(CONFIG_FILE.read_text())
@@ -127,13 +124,16 @@ def read_settings():
         if not isinstance(saved, dict):
             raise Error(f"Invalid settings file: {CONFIG_FILE}")
         settings.update(saved)
-    settings.pop("wrapper_command", None)  # Legacy external-wrapper setting.
+    # Legacy settings: an external wrapper command, and the optional bundled wrapper that
+    # Traur's own pre-build check replaced.
+    settings.pop("wrapper_command", None)
+    settings.pop("wrapper_enabled", None)
     validate_settings(settings)
     return settings
 
 
 def validate_settings(settings):
-    for key in ("helper_enabled", "traur_enabled", "wrapper_enabled"):
+    for key in ("helper_enabled", "traur_enabled"):
         if type(settings.get(key)) is not bool:
             raise Error(key + " must be true or false.")
     helper_executable(settings.get("helper"))
@@ -146,7 +146,7 @@ def validate_settings(settings):
 
 
 def activate_settings(settings):
-    global TRAUR_ENABLED, WRAPPER_ENABLED, PREVIEW_MODE
+    global TRAUR_ENABLED, PREVIEW_MODE
     validate_settings(settings)
     helper = helper_executable(settings["helper"]) if settings["helper_enabled"] else "pacman"
     if helper == "auto":
@@ -155,8 +155,6 @@ def activate_settings(settings):
         helper = "pacman"
     configure_helper(helper, settings["style"], settings["install_args"], settings["update_args"])
     TRAUR_ENABLED = settings["traur_enabled"]
-    # The wrapper is a Traur gate: turning Traur off turns every scan and block off.
-    WRAPPER_ENABLED = settings["traur_enabled"] and settings["wrapper_enabled"]
     PREVIEW_MODE = settings["preview_mode"]
 
 
@@ -192,16 +190,73 @@ def frontend_command(*args):
         command += ["--helper-install-args", json.dumps(HELPER_INSTALL_ARGS),
                     "--helper-update-args", json.dumps(HELPER_UPDATE_ARGS)]
     command += ["--runtime-settings", json.dumps({"helper_enabled": bool(AUR_HELPER),
-                "traur_enabled": TRAUR_ENABLED, "wrapper_enabled": WRAPPER_ENABLED,
-                "preview_mode": PREVIEW_MODE})]
+                "traur_enabled": TRAUR_ENABLED, "preview_mode": PREVIEW_MODE})]
     return [*command, *args]
 
 
+def traur_gate():
+    """How Traur checks an AUR package before build() runs: paru runs `traur prebuild` itself
+    once `traur setup` configured it, yay runs through the bundled makepkg gate, which asks
+    `traur prebuild`, and other helpers get Traur's report on the AUR package first."""
+    name = Path(AUR_HELPER).name
+    if name == "paru":
+        return "paru"
+    if name == "yay" and HELPER_STYLE == "pacman":
+        return "wrapper"
+    return "audit"
+
+
+def paru_scans_before_build():
+    """Whether the configuration paru reads runs `traur prebuild` (what `traur setup` writes)."""
+    path = os.environ.get("PARU_CONF")
+    if path:
+        path = Path(path)
+    else:
+        path = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "paru/paru.conf"
+        if not path.exists():
+            path = Path("/etc/paru.conf")  # A user configuration replaces it.
+    try:
+        lines = path.read_text().splitlines()
+    except (OSError, UnicodeError):
+        return False
+    section = ""
+    for line in lines:
+        line = line.strip()
+        if line.startswith("["):
+            section = line.lower()
+            continue
+        key, separator, value = line.partition("=")
+        if section == "[bin]" and separator and key.strip() == "PreBuildCommand":
+            return "traur" in value and "prebuild" in value
+    return False
+
+
+def require_paru_prebuild():
+    if paru_scans_before_build():
+        return
+    print("\nUse Traur is on, but paru does not run Traur before it builds AUR packages.")
+    print("traur setup adds Traur's pre-build check to paru's configuration; it shows the change and asks first.")
+    if confirm("Run traur setup now?"):
+        subprocess.call(["traur", "setup"])
+    if not paru_scans_before_build():
+        raise Error("paru does not run traur prebuild; nothing was built. Run traur setup, or turn off Use Traur in Settings.")
+
+
+def check_before_build(records):
+    """Traur must be able to stop an AUR package before its recipe runs."""
+    if not traur_available():
+        # An enabled integration without its scanner is never an approval.
+        raise Error(TRAUR_MISSING)
+    gate = traur_gate()
+    if gate == "paru":
+        require_paru_prebuild()
+    elif gate == "audit":
+        audit(records, strict=True)
+
+
 def with_wrapper(command):
-    if not WRAPPER_ENABLED or not AUR_HELPER:
+    if not TRAUR_ENABLED or not AUR_HELPER or traur_gate() != "wrapper":
         return command
-    if HELPER_STYLE != "pacman":
-        raise Error("The makepkg wrapper requires Paru/yay command syntax; this helper is not supported.")
     if not BUNDLED_WRAPPER.is_file() or not os.access(BUNDLED_WRAPPER, os.X_OK) or not (HERE.parent / "guard.py").is_file():
         raise Error("The bundled makepkg wrapper is missing. Reinstall package-menu.")
     return [command[0], "--makepkg", str(BUNDLED_WRAPPER), *command[1:]]
@@ -907,20 +962,16 @@ def confirm(message):
 
 
 def perform(action, records):
-    LAST_SKIPPED.clear()
     validate_selection(records)
     print("\n" + action.upper())
     for record in records:
         print(f"  {record['name']}   [{record['source']}]   {record['version']}")
     aur = [record for record in records if record["kind"] == "aur"] if action == "install" else []
     if aur:
-        # Separate targets so a denied recipe/dependency cannot prevent unrelated
-        # selected packages from proceeding. Never fake a successful makepkg run.
         repositories = [record for record in records if record["kind"] != "aur"]
         if repositories:
             run_transaction(transaction_command(action, repositories))
-        for record in aur:
-            run_aur_target(record)
+        run_aur_targets([record["name"] for record in aur])
         return
     commands = transaction_commands(action, records)
     if action == "remove":
@@ -939,76 +990,57 @@ def run_transaction(command, system_update=False):
         raise Error(f"{label} stopped (exit {code}).")
 
 
-def skip_package(record, reason, approval_keys=(), preflight=False, updating=False):
-    entry = {"name": valid_name(record["name"]), "reason": text(reason),
-             "approval_keys": list(approval_keys), "preflight": preflight, "updating": updating}
-    LAST_SKIPPED[:] = [item for item in LAST_SKIPPED if item["name"] != entry["name"]]
-    LAST_SKIPPED.append(entry)
-    print(f"\nSKIPPED {entry['name']}: {entry['reason']}", flush=True)
-
-
-def run_aur_target(record, updating=False, force=False, approval_keys=()):
+def run_aur_target(name, updating=False):
+    record = {"name": name, "source": "aur", "kind": "aur", "version": ""}
     command = transaction_command("install", [record])
     if updating and HELPER_STYLE == "pacman":
         # Candidates were selected by the helper's upgrade query, including VCS.
         # Do not let --needed suppress a VCS rebuild with an unchanged version.
         command.remove("--needed")
-    if TRAUR_ENABLED and not force:
-        try:
-            if not traur_available():
-                # An enabled integration without its scanner is never an approval.
-                raise Error(TRAUR_MISSING)
-            if not WRAPPER_ENABLED:  # The wrapper scans the same package itself.
-                audit([record], strict=True)
-        except Error as error:
-            skip_package(record, error, preflight=True, updating=updating)
-            return False
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    with tempfile.TemporaryDirectory(prefix="package-menu-gate-", dir=runtime) as directory:
-        events = Path(directory) / "events.jsonl"
-        events.touch(mode=0o600)
-        environment = dict(os.environ, PACKAGE_MENU_GATE_EVENT=str(events))
-        environment.pop("PACKAGE_MENU_GATE_APPROVAL", None)
-        if force and approval_keys:
-            approvals = Path(directory) / "approvals.json"
-            with open(approvals, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
-                json.dump({"version": 1, "keys": list(approval_keys)}, output)
-            environment["PACKAGE_MENU_GATE_APPROVAL"] = str(approvals)
-        code = subprocess.call(command, env=environment)
-        if code < 0 or code in (130, 143):
-            raise KeyboardInterrupt
-        if events.stat().st_size > 65536:
-            raise Error("Invalid wrapper event data. Operation stopped.")
-        reasons = []
-        blocked_keys = []
-        try:
-            for line in events.read_text().splitlines():
-                event = json.loads(line)
-                if (not isinstance(event, dict) or event.get("version") != 1 or event.get("blocked") is not True
-                        or not isinstance(event.get("reason"), str)):
-                    raise ValueError("invalid wrapper event")
-                reasons.append(text(event["reason"]))
-                key = event.get("approval_key")
-                if key is not None:
-                    if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
-                        raise ValueError("invalid approval key")
-                    blocked_keys.append(key)
-        except (ValueError, UnicodeError):
-            raise Error("Invalid wrapper event data. Operation stopped.") from None
-    if reasons:
-        skip_package(record, "; ".join(dict.fromkeys(reasons)), blocked_keys, updating=updating)
-        return False
+    if TRAUR_ENABLED:
+        check_before_build([record])
+    code = subprocess.call(command)
+    if code < 0 or code in (130, 143):
+        raise KeyboardInterrupt
     if code:
-        raise Error(f"AUR package {record['name']} operation stopped (exit {code}).")
-    LAST_SKIPPED[:] = [item for item in LAST_SKIPPED if item["name"] != record["name"]]
-    return True
+        raise Error(f"AUR package {name} was not {'updated' if updating else 'installed'} (exit {code}).")
 
 
-def confirm_verdict(name, report):
-    """Ask what Traur's own wrapper asks for a verdict that is not Trusted or Ok."""
-    question, default = guard.confirmation(name, report)
+def run_aur_targets(names, updating=False):
+    """One helper run per AUR package, so a package Traur stopped does not silently stop
+    unrelated ones. Never fakes a successful makepkg run."""
+    pending, failed = list(names), []
+    for index, name in enumerate(names):
+        if name not in pending:
+            continue
+        if updating:
+            print(f"\nUpdating AUR package {index + 1}/{len(names)}: {name}", flush=True)
+        try:
+            run_aur_target(name, updating)
+        except Error as error:
+            print("\nSTOP:", text(error), flush=True)
+            failed.append(name)
+            rest = [other for other in names[index + 1:] if other in pending]
+            if rest and not confirm(f"Continue with the remaining {len(rest)} AUR package(s)?"):
+                failed += rest
+                break
+            continue
+        if updating:
+            print(f"Finished AUR package: {name}", flush=True)
+            if index + 1 < len(names):
+                # A successful target may have upgraded other targets as dependencies.
+                # Re-query before attempting the next one instead of reinstalling it.
+                pending = aur_update_names()
+    if failed:
+        raise Error(("Not updated: " if updating else "Not installed: ") + ", ".join(failed))
+
+
+def confirm_build(name, tier):
+    """Traur's own pre-build question for a verdict other than Trusted, Ok and Malicious."""
+    question = (f"Traur could not conclude for {name} (this is not a verdict). Build it anyway?" if tier is None
+                else f"Traur: {name} is {tier}. Build it anyway?")
     try:
-        return guard.confirmed(input("\n" + question), default)
+        return confirm("\n" + question)
     except EOFError:
         return False
 
@@ -1044,14 +1076,18 @@ def audit(records, strict=False):
                     print(" ", text(finding.get("description", "")))
         except (Error, OSError, ValueError, KeyError) as error:
             print("NO VALID AUDIT RESULT:", text(error))
-            if strict and not confirm_verdict(record["name"], None):
+            if strict and not confirm_build(record["name"], None):
                 raise Error("Traur could not complete the scan. Not confirmed.") from error
             continue
-        passed = code == 0 and report["tier"] in ("Trusted", "Ok") and report.get("override_gate_fired") is None
-        if strict and not passed and not confirm_verdict(record["name"], report):
+        if not strict or (code == 0 and report["tier"] in ("Trusted", "Ok") and report.get("override_gate_fired") is None):
+            continue
+        # As traur prebuild decides: Malicious stops, anything else asks first.
+        if report["tier"] == "Malicious" or report.get("override_gate_fired") is not None:
+            raise Error(f"Traur: {record['name']} is Malicious; nothing was built.")
+        if not confirm_build(record["name"], text(report["tier"])):
             raise Error("Traur: " + text(report["tier"]) + ". Not confirmed.")
     if records:
-        print("\nAUR report only; exact build-recipe checks require a makepkg wrapper.")
+        print("\nTraur's report on the AUR package; it does not check the files of a local build.")
 
 
 def aur_update_names():
@@ -1096,27 +1132,19 @@ def aur_update_names():
     return names
 
 
-def audit_update():
-    if not AUR_HELPER or not TRAUR_ENABLED:
-        return
-    names = aur_update_names()
-    if names:
-        audit([{"name": name, "kind": "aur", "source": "aur"} for name in names], strict=True)
-    return bool(names)
-
-
 def update_system():
-    LAST_SKIPPED.clear()
     if not AUR_HELPER or HELPER_STYLE == "custom":
         # An arbitrary custom update command cannot be safely split or rewritten.
         # Its native behavior remains intact; compatible helpers can select the
         # Paru/yay or Aura command style in Settings for managed AUR updates.
         commands = update_commands()
-        reports = audit_update()
+        names = aur_update_names() if AUR_HELPER and TRAUR_ENABLED else []
+        if names:
+            check_before_build([{"name": name, "kind": "aur", "source": "aur"} for name in names])
         for command in commands:
             print("Updating system packages...", flush=True)
             run_transaction(command, system_update=True)
-        return bool(reports)
+        return bool(names)
     repository_command = [AUR_HELPER, "-Syu"]
     if HELPER_STYLE == "pacman":
         repository_command.append("--repo")
@@ -1128,20 +1156,8 @@ def update_system():
         print("No AUR updates found.", flush=True)
         return False
     print(f"Found {len(names)} AUR update(s).", flush=True)
-    pending = set(names)
-    for index, name in enumerate(names):
-        if name not in pending:
-            continue
-        record = {"name": name, "source": "aur", "kind": "aur", "version": ""}
-        print(f"\nUpdating AUR package {index + 1}/{len(names)}: {name}", flush=True)
-        updated = run_aur_target(record, updating=True)
-        if updated:
-            print(f"Finished AUR package: {name}", flush=True)
-        if updated and index + 1 < len(names):
-            # A successful target may have upgraded other targets as dependencies.
-            # Re-query before attempting the next one instead of reinstalling it.
-            pending = set(aur_update_names())
-    return bool(TRAUR_ENABLED or WRAPPER_ENABLED or LAST_SKIPPED)
+    run_aur_targets(names, updating=True)
+    return TRAUR_ENABLED
 
 
 def installed_prefix():
@@ -1469,7 +1485,7 @@ def browse(action):
                 pause(title)  # Keep explicit reports readable, then restore this list.
             elif key == "":
                 perform(action, chosen)
-                if action == "install" and (WRAPPER_ENABLED or TRAUR_ENABLED or LAST_SKIPPED) and any(
+                if action == "install" and TRAUR_ENABLED and any(
                         record["kind"] == "aur" for record in chosen):
                     pause(title)
                 else:
@@ -1540,9 +1556,11 @@ def settings_records(settings):
     if settings["helper_enabled"]:
         choices.append(("helper", "AUR helper settings", text(settings["helper"]),
                         "Choose the helper: automatic, paru, yay, Aura 4+ or a custom command."))
-    traur_help = ("Scans each AUR package with the system traur before it is installed or updated, shows the "
-                  "report and follows the verdict: Trusted and Ok proceed, anything else asks first. Off: nothing "
-                  "is scanned or blocked.")
+    traur_help = ("The system traur checks each AUR package before its recipe runs and decides: Trusted and Ok "
+                  "build, Sketchy, Suspicious and inconclusive scans ask first, Malicious is stopped. paru runs "
+                  "traur prebuild itself (traur setup configures it; package-menu offers to run it), yay runs "
+                  "through package-menu's makepkg gate, other helpers get Traur's report first. Off: package-menu "
+                  "scans nothing itself; a paru set up by traur setup still runs traur prebuild.")
     if traur_available():
         choices.append(("traur_enabled", toggle("traur_enabled", "Use Traur"),
                         "Scan AUR packages before install/update", traur_help))
@@ -1551,12 +1569,6 @@ def settings_records(settings):
                         "Scanner missing: AUR operations are blocked. Enter turns it off", traur_help))
     else:
         choices.append(("traur_enabled", "[ ] Use Traur", "Unavailable: traur is not installed (optional)", traur_help))
-    if settings["traur_enabled"]:
-        choices.append(("wrapper_enabled", toggle("wrapper_enabled", "Use makepkg wrapper"),
-                        "Build-time recipe gate (Paru/yay)",
-                        "Runs the helper with the bundled makepkg wrapper, which scans every recipe at build time, "
-                        "dependencies included. Used only inside package-menu; the system makepkg and the helper "
-                        "configuration stay untouched."))
     key_status = "Environment" if os.environ.get("VT_API_KEY", "").strip() else "Configured" if VT_KEY.is_file() else "Not set"
     choices += [("vt_key", "VirusTotal API key", key_status,
                  "Key for VirusTotal hash lookups, entered hidden and saved with mode 0600. VT_API_KEY overrides "
@@ -1579,7 +1591,7 @@ def settings_menu():
             continue
         if action == "traur_enabled" and not settings[action] and not traur_available():
             continue  # Inactive without the scanner; the entry itself says why.
-        if action in ("helper_enabled", "traur_enabled", "wrapper_enabled"):
+        if action in ("helper_enabled", "traur_enabled"):
             settings[action] = not settings[action]
         elif action == "vt_key":
             key = getpass.getpass("VirusTotal API key (hidden; empty = back): ").strip()
@@ -1603,32 +1615,10 @@ def main_records():
         ("vt", "VirusTotal", "Check a file/SHA-256; no upload"),
         ("update", "Update system", text(AUR_HELPER or "pacman")),
         ("app-update", "Update package-menu", "GitHub main · installed " + current_version()),
-        ("settings", "Settings", "Helper, Traur, wrapper, VirusTotal and package details"),
+        ("settings", "Settings", "Helper, Traur, VirusTotal and package details"),
         ("exit", "Exit", ""),
     ]
-    if LAST_SKIPPED:
-        choices.insert(-2, ("skipped", "Skipped packages", f"Review or install anyway · {len(LAST_SKIPPED)} skipped"))
     return menu_records(choices)
-
-
-def skipped_menu():
-    while LAST_SKIPPED:
-        records = menu_records([(str(index), item["name"], item["reason"]) for index, item in enumerate(LAST_SKIPPED)])
-        selected = picker(records, "Skipped AUR packages", multi=False, searchable=False)
-        if selected is None or not selected[2]:
-            return
-        item = LAST_SKIPPED[int(selected[2][0]["id"])]
-        print("\nSKIPPED:", item["name"], "\n", item["reason"], flush=True)
-        if not item["preflight"] and not item["approval_keys"]:
-            print("This wrapper cannot authorize a scoped override. Fix the reported failure first.")
-            pause()
-            continue
-        print("Installing anyway may execute malicious code. This does not add a permanent whitelist entry.")
-        if not guard.confirmed(input("Install " + item["name"] + " anyway, this once? [y/N] "), False):
-            continue
-        record = {"name": item["name"], "source": "aur", "kind": "aur", "version": ""}
-        run_aur_target(record, updating=item["updating"], force=True, approval_keys=item["approval_keys"])
-        clear_console()
 
 
 def main():
@@ -1657,8 +1647,6 @@ def main():
                     pause()
             elif action == "settings":
                 settings_menu()
-            elif action == "skipped":
-                skipped_menu()
             elif action == "update":
                 if update_system():
                     pause("Packages")

@@ -55,11 +55,11 @@ class PackageMenuTests(unittest.TestCase):
         for key, value in (("AUR_HELPER", "paru"), ("HELPER_STYLE", "pacman"),
                            ("HELPER_INSTALL_ARGS", ["-S", "--needed", "--aur", "--"]),
                            ("HELPER_UPDATE_ARGS", ["-Syu"]),
-                           ("TRAUR_ENABLED", False), ("WRAPPER_ENABLED", False),
+                           ("TRAUR_ENABLED", False),
                            ("traur_available", lambda: True),  # Tests never depend on an installed scanner.
-                           ("confirm_verdict", lambda name, report: False),  # Nobody answers by default.
+                           ("confirm_build", lambda name, tier: False),  # Nobody answers by default.
+                           ("paru_scans_before_build", lambda: True),  # Never the developer's paru setup.
                            ("PREVIEW_MODE", "details"),
-                           ("LAST_SKIPPED", []),
                            ("CONFIG_FILE", Path(directory.name) / "config.json")):
             mocked = patch.object(app, key, value)
             mocked.start()
@@ -117,9 +117,9 @@ class PackageMenuTests(unittest.TestCase):
         pause.assert_not_called()
         self.assertNotIn("--noconfirm", call.call_args.args[0])
 
-    def test_wrapper_update_pauses_with_report_output_visible(self):
+    def test_traur_update_pauses_with_report_output_visible(self):
         app.configure_helper("yay")
-        app.WRAPPER_ENABLED = True
+        app.TRAUR_ENABLED = True
         selection = ("", "", [{"id": "update"}])
         with patch.object(app, "update_system", return_value=True), patch.object(app, "picker", side_effect=[selection, None]), patch.object(app, "pause") as pause, patch.object(app, "clear_console") as clear:
             app.main()
@@ -204,14 +204,13 @@ class PackageMenuTests(unittest.TestCase):
                 self.assertLess(rest.index("Value"), rest.index("What it does"))
 
     def test_every_setting_explains_what_it_does(self):
-        settings = {"helper_enabled": True, "helper": "paru", "traur_enabled": True, "wrapper_enabled": False,
-                    "preview_mode": "details"}
+        settings = {"helper_enabled": True, "helper": "paru", "traur_enabled": True, "preview_mode": "details"}
         for available in (True, False):
             with patch.object(app, "traur_available", return_value=available):
                 records = app.settings_records(settings)
             self.assertEqual([record["id"] for record in records if not record["help"]], ["back"])
         self.assertEqual({record["id"] for record in records},
-                         {"helper_enabled", "helper", "traur_enabled", "wrapper_enabled", "vt_key", "preview_mode", "back"})
+                         {"helper_enabled", "helper", "traur_enabled", "vt_key", "preview_mode", "back"})
 
     def test_repository_and_aur_details_share_one_layout_with_aur_facts_below(self):
         common = {"Version": "1", "Description": "d", "URL": "u", "Licenses": ["MIT"], "Depends On": ["glibc"]}
@@ -1006,7 +1005,7 @@ class PackageMenuTests(unittest.TestCase):
 
     def test_aur_install_reports_remain_visible_before_reloading_the_list(self):
         record = package(kind="aur", source="aur")
-        for protection in ("WRAPPER_ENABLED", "TRAUR_ENABLED"):
+        for protection in ("TRAUR_ENABLED",):
             with self.subTest(protection=protection), patch.object(app, protection, True), patch.object(app, "catalog", return_value=[record]), patch.object(app, "picker", side_effect=[("", "", [record]), None]), patch.object(app, "perform"), patch.object(app, "pause") as pause, patch.object(app, "clear_console") as clear, contextlib.redirect_stdout(io.StringIO()):
                 app.browse("install")
             pause.assert_called_once_with("Find & install")

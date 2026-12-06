@@ -20,45 +20,40 @@
 Mixed installs run repository packages before AUR. Downgrades use pacman and
 paru/yay caches. Package managers handle transaction confirmation and sudo
 authentication. Repository updates finish independently before the AUR phase.
-AUR targets run separately: denied recipes/dependencies skip the affected target,
-not unrelated targets. Packages already upgraded as dependencies are not reinstalled.
+AUR targets run separately; after a stopped target package-menu asks before the
+remaining ones. Packages already upgraded as dependencies are not reinstalled.
 
-Enabling Traur scans selected AUR installs and AUR update candidates
-(Traur JSON schema 2), not every installed AUR package. package-menu calls the
-`traur` found on PATH at the time of each operation, shows its report and follows
-its verdict; it adds no rules or scoring of its own. A scanner that is missing,
-fails or prints no valid report is never treated as a pass. With the setting off
-there are no scans, no wrapper and no blocking; changes apply without a restart. With an explicit wrapper,
-the wrapper performs the checks instead of a duplicate remote preflight. Paru/yay candidates come
-from `HELPER -Qua --color never`; Aura/custom use AUR version comparisons with
-`vercmp`. No AUR upgrades means no Traur scans. Trusted and Ok proceed; Sketchy
-asks with yes as the default; Suspicious, Malicious, incomplete or failed scans
-ask with no as the default, as Traur's own wrapper does. Without a terminal to
-ask on, nothing but Trusted and Ok proceeds. Remote preflights do not inspect every build dependency or replace a build-time gate.
+With Traur enabled, every AUR install and update target is checked before its
+recipe runs, by Traur's own `traur prebuild` decision where the helper allows it.
+A scanner that is missing, fails or reports nothing valid is never a pass.
+
+- **paru**: `PreBuildCommand = /usr/bin/traur prebuild` in the `[bin]` section of
+  the configuration paru reads (`$PARU_CONF`, `$XDG_CONFIG_HOME/paru/paru.conf`,
+  else `/etc/paru.conf`), written by `traur setup`. paru runs it in each package
+  directory before any makepkg call, so `prepare()`, `pkgver()` and `build()` run
+  only after Traur's decision. package-menu checks the entry before each AUR target
+  and offers to run `traur setup`; without it nothing is built.
+- **yay**: the bundled `makepkg-wrapper` is passed through `--makepkg`. Before every
+  makepkg call that reads the PKGBUILD (metadata, source download, `--nobuild` and
+  build calls) it runs `traur prebuild DIR` with the user's Traur configuration,
+  then `/usr/bin/makepkg` with loader/shell control variables removed. A pass
+  covers later calls of the same yay run for the same recipe bytes, Traur binary
+  and Traur settings. It refuses alternate build scripts, symlinked or escaping
+  inputs, inputs changed during the scan, environment overrides beyond compiler
+  flags and disabled integrity checks (`--skippgpcheck` only with yay's
+  `--verifysource` download; signatures are checked in its next call).
+- **Aura, custom**: `traur scan NAME --json` before the helper runs; Trusted and Ok
+  proceed, Malicious stops, anything else asks `[y/N]`. This checks the AUR
+  package, not the local build directory.
+
+Paru/yay update candidates come from `HELPER -Qua --color never`; Aura/custom use
+AUR version comparisons with `vercmp`. No AUR upgrades means no Traur checks.
 Aura/custom version checks do not predict VCS rebuilds or custom helper plans.
 Custom helpers use the configured install/update argument lists. Missing helpers
 select pacman-only mode before an operation. Generic custom full-update commands
 retain their native behavior; select Paru/yay or Aura syntax for managed per-target updates.
-Ordinary helper failures and cancellations stop the operation, without retries.
-
-The optional bundled `makepkg-wrapper` is passed through Paru/yay's `--makepkg`
-option only when both Traur and the wrapper are enabled in Settings. It uses
-`traur` on PATH (`traur scan --dir DIR --json`, plus a scan by name for AUR
-clones) with the user's own Traur configuration, and delegates to
-`/usr/bin/makepkg`. A helper calls makepkg several times per package: an allowed
-verdict is reused only within that one helper run, for the same recipe bytes,
-scanner binary and Traur settings. Every new operation is scanned again; a
-denied or failed scan is never reused. Traur's pacman hook and timer belong to
-the Traur package and are not managed here. Nothing is installed as a global `makepkg` replacement, and
-package-menu does not edit helper configuration. Aura/custom command syntax is
-rejected with this option enabled, rather than silently running unprotected.
-
-Private temporary deny events let the TUI distinguish a blocked recipe from an
-ordinary helper failure. **Skipped packages** asks `[y/N]` before granting
-one-operation approval bound to the recipe bytes and report. A yes given to the
-wrapper's own question covers the same helper run and the same recipe bytes only.
-Changed inputs/reports are denied again. Event/approval files are removed after
-the helper call; no whitelist or persistent IgnorePkg entry is written.
+Helper failures and cancellations are not retried. Traur's pacman hook and timer
+belong to the Traur package; nothing is installed as a global `makepkg`.
 
 ## Network and files
 
@@ -74,13 +69,12 @@ the helper call; no whitelist or persistent IgnorePkg entry is written.
 - The optional key is stored in `~/.config/package-menu/virustotal.key` (0600).
 - Helper settings are stored in `$XDG_CONFIG_HOME/package-menu/config.json`,
   defaulting to `~/.config/package-menu/config.json`.
-- Guard reports, display state and provenance cache use
-  `$XDG_STATE_HOME/package-menu/guard` (default `~/.local/state/package-menu/guard`).
-  Its isolated scanner configuration ignores the caller's allow/ignore settings.
+- The yay gate keeps its per-run passes in `$XDG_STATE_HOME/package-menu/guard/passed`
+  (default `~/.local/state/package-menu/guard/passed`, mode 0700).
 - Preview/selector caches use private temporary files, removed on exit.
 - Fzf theme settings are read as data. Shortcuts and package details appear in
   the right pane. AUR search failures show an error notice, not a status counter.
-- AUR installs/updates with Traur or the wrapper pause after completion to keep
+- AUR installs/updates with Traur pause after completion to keep
   reports readable. Returning to the menu clears terminal output/scrollback;
   external tools keep their own logs.
 

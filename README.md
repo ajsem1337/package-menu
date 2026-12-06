@@ -31,7 +31,6 @@ are updated with `git pull && makepkg -si`.
 | Downgrade | Restore versions from local caches |
 | VirusTotal | Look up a file or SHA-256; nothing is uploaded |
 | Update system | Update with the selected helper or pacman |
-| Skipped packages | AUR targets declined in this session; confirm one again |
 | Update package-menu | Install GitHub `main` |
 | Settings | See below |
 
@@ -45,26 +44,28 @@ Stored in `$XDG_CONFIG_HOME/package-menu/config.json`.
 | Setting | Effect |
 | --- | --- |
 | Use AUR helper | paru, yay, Aura 4+ or custom commands. Without a helper AUR is off. |
-| Use Traur | Scans AUR installs and updates with `traur` from PATH. Inactive while `traur` is not installed. |
-| Use makepkg wrapper | Shown while Traur is on. Bundled build-time guard for paru/yay; used only by package-menu. |
+| Use Traur | Traur checks AUR packages before their recipe runs (see below). Inactive while `traur` is not installed. |
 | VirusTotal API key | Saved in `virustotal.key` (`0600`). `VT_API_KEY` overrides it. |
 | Package details | Expanded or compact. |
 
 ## Traur
 
-package-menu runs the system `traur` (JSON schema 2), shows its report and
-follows its verdict. It adds no rules and never installs, configures or
-whitelists anything in Traur.
+package-menu uses the system `traur` (0.8.0+) and its own decision,
+`traur prebuild`: Trusted and Ok build; Sketchy, Suspicious and inconclusive
+scans ask `[y/N]`; Malicious stops (`traur allow NAME` is Traur's own,
+permanent override). package-menu adds no rules.
 
-| Verdict | Behaviour |
+| Helper | Check before the recipe runs |
 | --- | --- |
-| Trusted, Ok | Proceed |
-| Sketchy | `Continue? [Y/n]` |
-| Suspicious, Malicious, no verdict | Report, then `Continue anyway? [y/N]` |
+| paru | paru runs `traur prebuild` itself (`PreBuildCommand`). If it is not configured, package-menu offers `traur setup`, which shows the change to `paru.conf` and asks. |
+| yay | Bundled makepkg gate (`--makepkg`) runs `traur prebuild` before every makepkg call that reads the recipe. Traur's own yay wrapper lets `--nobuild` and `--verifysource` run unscanned. |
+| Aura, custom | Traur's report on the AUR package (`traur scan NAME --json`), same decisions. |
 
-A declined target is skipped; other packages continue. With **Use Traur** off
-nothing is scanned or blocked. If `traur` is removed while the setting is on,
-AUR operations are blocked until it is reinstalled or the setting is turned off.
+Each AUR package runs in its own helper call; after one is stopped,
+package-menu asks before the rest. With **Use Traur** off package-menu scans
+nothing (a paru configured by `traur setup` still runs `traur prebuild`). If
+`traur` is removed while the setting is on, AUR operations stop until it is
+reinstalled or the setting is turned off.
 
 ## Keys
 
