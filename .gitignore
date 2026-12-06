@@ -1,12 +1,13 @@
-__pycache__/
-*.py[cod]
+/target/
 *.key
 .env
 .env.*
 *.log
-*.pkg.tar.*
-.venv/
-.pytest_cache/
 virustotal.key
 reports/
 private/
+# makepkg runs in packaging/*
+/packaging/*/src/
+/packaging/*/pkg/
+/packaging/*/*.tar.*
+/packaging/*/package-menu/

@@ -1,0 +1,49 @@
+# Maintainer: ajsem <https://github.com/ajsem1337>
+pkgname=package-menu-git
+_pkgname=package-menu
+pkgver=2.0.0
+pkgrel=1
+pkgdesc='TUI for managing Arch Linux system packages (latest main)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ajsem1337/package-menu'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'pacman' 'sudo')
+makedepends=('cargo' 'git')
+optdepends=('downgrade: restore package versions from local caches'
+            'traur: check AUR packages before they are built'
+            'xdg-utils: open VirusTotal reports')
+# makepkg's lto turns the bundled TLS library's C code into GCC LTO objects that
+# Rust's linker cannot read. The release profile already links the program with LTO.
+options=('!lto')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+source=("$_pkgname::git+$url.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  printf '%s.r%s.g%s' "$(cat VERSION)" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --features test-hooks
+}
+
+package() {
+  cd "$_pkgname"
+  make DESTDIR="$pkgdir" PREFIX=/usr install
+}

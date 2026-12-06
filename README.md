@@ -2,95 +2,148 @@
 
 ![Made with AI](https://raw.githubusercontent.com/ajsem1337/ajsem1337/main/assets/made-with-ai.svg)
 
-A TUI for managing Arch Linux system packages, inspired by [Omarchy](https://omarchy.org).
+TUI for Arch Linux packages: pacman, AUR helpers, Traur, downgrade, VirusTotal.
+Inspired by [Omarchy](https://omarchy.org). One Rust program (Ratatui, Nucleo).
+
+Version 2 replaces the Python and fzf version, which stays unmaintained on the
+[`legacy-python`](https://github.com/ajsem1337/package-menu/tree/legacy-python)
+branch. Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
-Requires Python 3.11+ and fzf 0.74.5+.
-Optional: `downgrade`, `traur`, `xdg-open`.
+Requires pacman and sudo. Optional: `paru`, `yay` or Aura 4+ for the AUR,
+`traur` (0.8.0+), `downgrade`, `xdg-utils`. Rust and Cargo are needed only to
+build from source.
+
+Install and update with pacman, from the PKGBUILDs in [`packaging/`](packaging)
+(they are not in the AUR):
 
 ```sh
 git clone https://github.com/ajsem1337/package-menu.git
-cd package-menu
-make install PREFIX="$HOME/.local"
-```
-
-Add `~/.local/bin` to PATH.
-For a pacman-managed system installation, build the included package instead:
-
-```sh
+cd package-menu/packaging/package-menu-bin
 makepkg -si
 ```
 
-**Update package-menu** installs the latest GitHub `main` code after confirmation
-and restarts the app. It supports `make install` installations, not pacman-owned
-files. To update a locally built pacman package, pull the checkout and run
-`makepkg -si` again. A plain `pacman -Syu` cannot update it without a package repository.
+| Package | Source |
+| --- | --- |
+| `package-menu-bin` | Prebuilt x86_64 binary from [GitHub Releases](https://github.com/ajsem1337/package-menu/releases), checked against its SHA-256 |
+| `package-menu` | Release source, built with Cargo |
+| `package-menu-git` | Latest `main`, built with Cargo |
 
-## Usage
+To update, `git pull` and run `makepkg -si` again. package-menu has no updater
+of its own. Updates never touch settings in `~/.config/package-menu`.
+
+Without pacman, from a checkout:
 
 ```sh
-package-menu
+make
+make install PREFIX="$HOME/.local"   # ~/.local/bin must be on PATH
 ```
 
-Pacman is the default. **Settings** provides:
+`PREFIX`, `DESTDIR` and `BIN` (a prebuilt binary) are supported; `make uninstall`
+removes the files again.
 
-- **Use AUR helper**, with a choice of paru, yay, Aura 4+ or custom commands.
-- **Use Traur** to show trust scores before AUR installs/updates.
-- **Use makepkg wrapper** enables the bundled build-time guard (Paru/yay syntax).
-- **VirusTotal API key**, entered privately.
-- **Package details:** expanded or compact.
+### Upgrading from 1.x
 
-Suspicious AUR targets are skipped while unrelated packages continue. Review them
-under **Skipped packages**; installing anyway requires typing the package name.
-This grants one-operation approval, not a permanent whitelist entry.
-The wrapper runs only through package-menu when enabled; it does not replace
-the system `makepkg` or change global helper configuration.
+Settings, panel state and the VirusTotal key carry over. The 1.x **Update
+package-menu** entry cannot install 2.0; it stops without changing anything.
 
-Settings are saved in `~/.config/package-menu/config.json` (`XDG_CONFIG_HOME`
-is respected). Without an available helper, AUR is disabled.
-`--aur-helper yay` selects a helper for one launch.
+- Installed with pacman (`package-menu-git`): install one of the packages above;
+  pacman replaces the old package.
+- Installed with `make install`: run `make install` for 2.0 with the same
+  `PREFIX`, then remove the 1.x files it leaves behind:
+  `rm -rf "$PREFIX"/share/package-menu/{app.py,guard.py,VERSION,__pycache__}`.
 
-- **Find & install:** search and install repository/AUR packages.
-- **Installed / uninstall:** browse and remove installed packages.
-- **Remove orphans:** remove unused dependencies.
-- **Downgrade:** restore versions from local caches.
-- **Update system:** update using the selected helper or pacman.
-- **VirusTotal:** look up an existing report by file hash.
+## Menu
+
+| Entry | Action |
+| --- | --- |
+| Packages | Repository, AUR and installed packages in one list |
+| Remove orphans | Remove unused dependencies |
+| VirusTotal | Look up a file or SHA-256; nothing is uploaded |
+| Update system | Update with the selected helper or pacman |
+| Settings | See below |
+
+**Packages** filters all, installed or available packages (Alt+1/2/3) without
+reading the lists again. Installed packages carry a mark and their own colour;
+the source column tells repository, AUR and local packages apart. Several
+packages can be selected for one action. When an action applies to only part of
+a selection, the packages left out and the reason are shown before anything
+runs. The lists are read again after every operation.
+
+`package-menu --aur-helper yay` selects a helper for one launch;
+`package-menu --list repos|installed|aur [query]` prints JSON.
+AUR search starts after two characters; repository packages filter locally.
+
+## Settings
+
+Stored in `$XDG_CONFIG_HOME/package-menu/config.json`, the same file 1.x used.
+
+| Setting | Effect |
+| --- | --- |
+| Use AUR helper | paru, yay, Aura 4+ or custom commands. Without a helper AUR is off. |
+| Use Traur | Traur checks AUR packages before their recipe runs (see below). Inactive while `traur` is not installed. |
+| VirusTotal API key | Saved in `virustotal.key` (`0600`). `VT_API_KEY` overrides it. |
+| Package details | Expanded or compact. |
+| Search mode | Exact (default): the typed text is part of the name, list order. Fuzzy: its letters in order, best matches first. |
+
+## Traur
+
+package-menu uses the system `traur` (0.8.0+) and its own decision,
+`traur prebuild`: Trusted and Ok build; Sketchy, Suspicious and inconclusive
+scans ask `[y/N]`; Malicious stops (`traur allow NAME` is Traur's own,
+permanent override). package-menu adds no rules.
+
+| Helper | Check before the recipe runs |
+| --- | --- |
+| paru | paru runs `traur prebuild` itself (`PreBuildCommand`). If it is not configured, package-menu offers `traur setup`, which shows the change to `paru.conf` and asks. |
+| yay | Bundled makepkg gate (`--makepkg`) runs `traur prebuild` before every makepkg call that reads the recipe. Traur's own yay wrapper lets `--nobuild` and `--verifysource` run unscanned. |
+| Aura, custom | Traur's report on the AUR package (`traur scan NAME --json`), same decisions. |
+
+Each AUR package runs in its own helper call; after one is stopped,
+package-menu asks before the rest. With **Use Traur** off package-menu scans
+nothing (a paru configured by `traur setup` still runs `traur prebuild`). If
+`traur` is removed while the setting is on, AUR operations stop until it is
+reinstalled or the setting is turned off.
+
+## Keys
 
 | Key | Action |
 | --- | --- |
-| Up / Down | Move through the left list |
-| Enter / Esc | Confirm / back |
-| Tab / Shift+Tab | Select / unselect packages |
-| Ctrl+A | Update system in the main menu / select all matches in package lists |
-| Ctrl+D | Clear package selection |
-| Ctrl+O | Open Settings |
+| Up / Down | Move |
+| Enter / Esc | Confirm or install / back |
+| Alt+I, Alt+U, Alt+R, Alt+G | Install, uninstall, reinstall, downgrade (Packages) |
+| Alt+1, Alt+2, Alt+3 | All, installed, available packages |
+| Tab / Shift+Tab | Select or unselect, then move |
+| Ctrl+A | Update system (main menu) / select all matches (Packages) |
+| Ctrl+D | Clear selected matches |
+| Ctrl+O | Settings (main menu, Packages) |
 | Alt+P | Show / hide the right panel |
-| Alt+D | Toggle compact / full package details |
-| Alt+B | View AUR PKGBUILD |
-| Alt+T | Traur report |
-| Shift+Left/Right | Resize panel |
-| Shift+Up/Down | Scroll panel |
+| Shift+Left/Right | Resize the panel |
+| Shift+Up/Down | Scroll the panel |
+| Alt+D | Compact / full package details |
+| Alt+B | AUR PKGBUILD |
+| Alt+T | Traur report (Use Traur on) |
 
-The right-hand pane holds shortcuts and package details.
-AUR shortcuts appear only for AUR packages. In **Find &
-install**, AUR search starts after two characters in the search box; repository
-packages are filtered locally without that minimum.
+The right panel is the same in every menu: navigation and panel shortcuts on
+top, then what the open menu adds (its shortcuts, the description of the
+highlighted entry or setting, package details). Repository and AUR packages use
+one field layout; AUR-only facts (maintainer, votes, popularity, out-of-date
+flag) follow in an **AUR** section. Panel width and visibility are kept in
+`$XDG_STATE_HOME/package-menu/panel` (default `~/.local/state`).
 
-VirusTotal can prompt for an API key, saved in `~/.config/package-menu/virustotal.key`
-with permissions `0600`. `VT_API_KEY` overrides it. Files are never uploaded.
-
-See [operations and privacy](OPERATIONS.md) for commands and data access.
+Commands and data access: [OPERATIONS.md](OPERATIONS.md).
 
 ## Development
 
 ```sh
-make test
-python3 -I app.py
+make test     # unit tests and end-to-end tests with stand-in package managers
+cargo run
 ```
 
-Installation supports `PREFIX` and `DESTDIR`.
+Releases: pushing a `vX.Y.Z` tag that matches `VERSION` makes GitHub Actions
+test and build the release binary and create a **draft** release with the
+archive and its `SHA256SUMS`; nothing is public until the draft is published.
 
 MIT — [LICENSE](LICENSE) · [Omarchy attribution](LICENSE-OMARCHY).
 

@@ -1,0 +1,41 @@
+name: Release
+# A vX.Y.Z tag builds, tests and attaches the release binary to a DRAFT release.
+# Nothing is public until the draft is published by hand.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install Rust and the GitHub CLI
+        run: pacman -Syu --noconfirm --needed rust github-cli
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches VERSION
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - name: Tests
+        run: make test
+      - name: Release build
+        run: |
+          make build
+          # The stand-ins for the tests (--features test-hooks) must never ship.
+          if grep -qa PACKAGE_MENU_TEST target/release/package-menu; then echo "test hooks in the release binary"; exit 1; fi
+      - name: Archive and checksums
+        run: |
+          name="package-menu-$(cat VERSION)-x86_64-linux"
+          mkdir -p "dist/$name"
+          install -m755 target/release/package-menu "dist/$name/"
+          install -m644 LICENSE LICENSE-OMARCHY README.md OPERATIONS.md "dist/$name/"
+          "dist/$name/package-menu" --version
+          tar -C dist --owner=0 --group=0 --sort=name -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS && cat SHA256SUMS)
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "package-menu $GITHUB_REF_NAME" --notes "Prebuilt x86_64 binary; verify with SHA256SUMS." \
+            dist/*.tar.gz dist/SHA256SUMS
