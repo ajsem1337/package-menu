@@ -24,6 +24,8 @@ import urllib.request
 
 HOME = Path.home()
 HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parent))
+import guard  # noqa: E402  The bundled makepkg gate; shares Traur's confirmation rules.
 VT_KEY = HOME / ".config/package-menu/virustotal.key"
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "package-menu/config.json"
 NAME = re.compile(r"[A-Za-z0-9@._+-]+")
@@ -126,8 +128,17 @@ def activate_settings(settings):
         helper = "pacman"
     configure_helper(helper, settings["style"], settings["install_args"], settings["update_args"])
     TRAUR_ENABLED = settings["traur_enabled"]
-    WRAPPER_ENABLED = settings["wrapper_enabled"]
+    # The wrapper is a Traur gate: turning Traur off turns every scan and block off.
+    WRAPPER_ENABLED = settings["traur_enabled"] and settings["wrapper_enabled"]
     PREVIEW_MODE = settings["preview_mode"]
+
+
+def traur_available():
+    """Traur is optional and owned by the system package manager; look it up each time."""
+    return shutil.which("traur") is not None
+
+
+TRAUR_MISSING = "Traur is not installed. Install the traur package, or turn off Use Traur in Settings."
 
 
 def save_settings(settings):
@@ -490,14 +501,15 @@ def picker(records, title, query="", multi=True, preview=True, searchable=True, 
         if preview:
             header = ""
         elif multi:
-            header = "Tab multi · Enter confirm · Esc back · Shift+←/→ resize\nCtrl+A all · Ctrl+D clear · Alt+P preview · Alt+T Traur audit"
+            header = ("Tab multi · Enter confirm · Esc back · Shift+←/→ resize\nCtrl+A all · Ctrl+D clear · Alt+P preview"
+                      + (" · Alt+T Traur audit" if TRAUR_ENABLED else ""))
         else:
             header = "↑/↓ choose · Enter open · Esc exit"
         if multi:
             header += ("\n" if header else "") + f"{'SOURCE':<16} {'PACKAGE':<26} {'VERSION':<14}"
             if show_state:
                 header += " STATE"
-        expected = ["alt-t"] if multi else []
+        expected = ["alt-t"] if multi and TRAUR_ENABLED else []
         if global_shortcuts:
             expected.append("ctrl-o")
             if not multi:
@@ -707,10 +719,7 @@ def preview_shortcuts(directory, record, palette=None):
     ]
     section("Panel", panel_keys)
     if panel["multi"] and is_aur_package(record):
-        section("AUR", [
-            ("Alt+B", "View AUR PKGBUILD"),
-            ("Alt+T", "Run Traur audit"),
-        ])
+        section("AUR", [("Alt+B", "View AUR PKGBUILD")] + ([("Alt+T", "Run Traur audit")] if TRAUR_ENABLED else []))
     error_file = directory / "search-error.txt"
     if error_file.exists():
         panel_heading("AUR search unavailable", palette)
@@ -893,9 +902,13 @@ def run_aur_target(record, updating=False, force=False, approval_keys=()):
         # Candidates were selected by the helper's upgrade query, including VCS.
         # Do not let --needed suppress a VCS rebuild with an unchanged version.
         command.remove("--needed")
-    if TRAUR_ENABLED and not WRAPPER_ENABLED and not force:
+    if TRAUR_ENABLED and not force:
         try:
-            audit([record], strict=True)
+            if not traur_available():
+                # An enabled integration without its scanner is never an approval.
+                raise Error(TRAUR_MISSING)
+            if not WRAPPER_ENABLED:  # The wrapper scans the same package itself.
+                audit([record], strict=True)
         except Error as error:
             skip_package(record, error, preflight=True, updating=updating)
             return False
@@ -940,7 +953,20 @@ def run_aur_target(record, updating=False, force=False, approval_keys=()):
     return True
 
 
+def confirm_verdict(name, report):
+    """Ask what Traur's own wrapper asks for a verdict that is not Trusted or Ok."""
+    question, default = guard.confirmation(name, report)
+    try:
+        return guard.confirmed(input("\n" + question), default)
+    except EOFError:
+        return False
+
+
 def audit(records, strict=False):
+    if not TRAUR_ENABLED:
+        raise Error("Traur is turned off in Settings.")
+    if not traur_available():
+        raise Error(TRAUR_MISSING)
     for record in records:
         if record["kind"] != "aur" and record["source"].casefold() != "aur":
             print("\nSkipping non-AUR package:", record["name"])
@@ -967,11 +993,12 @@ def audit(records, strict=False):
                     print(" ", text(finding.get("description", "")))
         except (Error, OSError, ValueError, KeyError) as error:
             print("NO VALID AUDIT RESULT:", text(error))
-            if strict:
-                raise Error("Traur could not complete the scan. Operation stopped.") from error
+            if strict and not confirm_verdict(record["name"], None):
+                raise Error("Traur could not complete the scan. Not confirmed.") from error
             continue
-        if strict and (code != 0 or report["tier"] not in ("Trusted", "Ok") or report.get("override_gate_fired") is not None):
-            raise Error("Traur blocked the operation: " + text(report["tier"]))
+        passed = code == 0 and report["tier"] in ("Trusted", "Ok") and report.get("override_gate_fired") is None
+        if strict and not passed and not confirm_verdict(record["name"], report):
+            raise Error("Traur: " + text(report["tier"]) + ". Not confirmed.")
     if records:
         print("\nAUR report only; exact build-recipe checks require a makepkg wrapper.")
 
@@ -1457,7 +1484,14 @@ def settings_records(settings):
     choices = [toggle("helper_enabled", "Use AUR helper")]
     if settings["helper_enabled"]:
         choices.append(("helper", "AUR helper settings", text(settings["helper"])))
-    choices += [toggle("traur_enabled", "Use Traur"), toggle("wrapper_enabled", "Use makepkg wrapper")]
+    if traur_available():
+        choices.append(("traur_enabled", toggle("traur_enabled", "Use Traur")[1], "Scan AUR packages before install/update"))
+    elif settings["traur_enabled"]:
+        choices.append(("traur_enabled", "[x] Use Traur", "Scanner missing: AUR operations are blocked. Enter turns it off"))
+    else:
+        choices.append(("traur_enabled", "[ ] Use Traur", "Unavailable: traur is not installed (optional)"))
+    if settings["traur_enabled"]:
+        choices.append(("wrapper_enabled", toggle("wrapper_enabled", "Use makepkg wrapper")[1], "Build-time recipe gate (Paru/yay)"))
     key_status = "Environment" if os.environ.get("VT_API_KEY", "").strip() else "Configured" if VT_KEY.is_file() else "Not set"
     choices += [("vt_key", "VirusTotal API key", key_status),
                 ("preview_mode", "Package details", "Expanded" if settings["preview_mode"] == "details" else "Compact"),
@@ -1475,6 +1509,8 @@ def settings_menu():
         if action == "helper":
             helper_menu()
             continue
+        if action == "traur_enabled" and not settings[action] and not traur_available():
+            continue  # Inactive without the scanner; the entry itself says why.
         if action in ("helper_enabled", "traur_enabled", "wrapper_enabled"):
             settings[action] = not settings[action]
         elif action == "vt_key":
@@ -1520,8 +1556,7 @@ def skipped_menu():
             pause()
             continue
         print("Installing anyway may execute malicious code. This does not add a permanent whitelist entry.")
-        answer = input("Type " + item["name"] + " to install anyway once (empty = back): ").strip()
-        if answer != item["name"]:
+        if not guard.confirmed(input("Install " + item["name"] + " anyway, this once? [y/N] "), False):
             continue
         record = {"name": item["name"], "source": "aur", "kind": "aur", "version": ""}
         run_aur_target(record, updating=item["updating"], force=True, approval_keys=item["approval_keys"])

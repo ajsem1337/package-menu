@@ -33,6 +33,8 @@ class HelperSettingsTests(unittest.TestCase):
                            ("HELPER_INSTALL_ARGS", ["-S", "--needed", "--aur", "--"]),
                            ("HELPER_UPDATE_ARGS", ["-Syu"]),
                            ("TRAUR_ENABLED", False), ("WRAPPER_ENABLED", False),
+                           ("traur_available", lambda: True),  # Tests never depend on an installed scanner.
+                           ("confirm_verdict", lambda name, report: False),  # Nobody answers by default.
                            ("PREVIEW_MODE", "details"),
                            ("LAST_SKIPPED", []),
                            ("CONFIG_FILE", self.directory / "settings/config.json")):
@@ -254,11 +256,67 @@ class HelperSettingsTests(unittest.TestCase):
     def test_settings_order_and_helper_fields_follow_the_toggle(self):
         settings = app.read_settings()
         self.assertEqual([record["id"] for record in app.settings_records(settings)],
-                         ["helper_enabled", "traur_enabled", "wrapper_enabled", "vt_key", "preview_mode", "back"])
+                         ["helper_enabled", "traur_enabled", "vt_key", "preview_mode", "back"])
         settings["helper_enabled"] = True
         self.assertEqual([record["id"] for record in app.settings_records(settings)][:2], ["helper_enabled", "helper"])
         settings["wrapper_enabled"] = True
+        self.assertNotIn("wrapper_enabled", [record["id"] for record in app.settings_records(settings)])
+        settings["traur_enabled"] = True
+        # The wrapper is a Traur gate: it is offered only with the integration on.
+        self.assertEqual([record["id"] for record in app.settings_records(settings)][2:4], ["traur_enabled", "wrapper_enabled"])
         self.assertNotIn("wrapper_command", [record["id"] for record in app.settings_records(settings)])
+
+    def traur_entry(self, settings):
+        return next(record for record in app.settings_records(settings) if record["id"] == "traur_enabled")
+
+    def test_traur_switch_is_inactive_and_explained_without_the_scanner(self):
+        with patch.object(app, "traur_available", return_value=False):
+            self.assertIn("not installed", self.traur_entry(app.read_settings())["description"])
+            with patch.object(app, "picker", side_effect=[selected("traur_enabled"), None]):
+                app.settings_menu()
+            self.assertFalse(app.TRAUR_ENABLED)
+            self.assertFalse(app.CONFIG_FILE.exists())  # Nothing was toggled or written.
+        with patch.object(app, "picker", side_effect=[selected("traur_enabled"), None]):
+            app.settings_menu()  # Installing Traur makes the same switch usable, without a restart.
+        self.assertTrue(app.TRAUR_ENABLED)
+        self.assertTrue(app.read_settings()["traur_enabled"])
+
+    def test_removed_traur_blocks_aur_work_until_the_switch_is_turned_off(self):
+        self.enterContext(patch.object(app.shutil, "which", return_value="/bin/paru"))
+        settings = app.read_settings()
+        settings.update(helper_enabled=True, helper="paru", traur_enabled=True, wrapper_enabled=True)
+        app.save_settings(settings)
+        app.activate_settings(settings)
+        for wrapper in (True, False):
+            app.WRAPPER_ENABLED = wrapper
+            with self.subTest(wrapper=wrapper), patch.object(app, "traur_available", return_value=False), patch.object(app, "capture") as capture, patch.object(app.subprocess, "call") as transaction, contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(app.run_aur_target(package()))
+                capture.assert_not_called()
+                transaction.assert_not_called()  # A missing scanner is never a pass.
+                self.assertIn("not installed", app.LAST_SKIPPED[0]["reason"])
+        with patch.object(app, "traur_available", return_value=False):
+            self.assertIn("Scanner missing", self.traur_entry(app.read_settings())["description"])
+            with patch.object(app, "picker", side_effect=[selected("traur_enabled"), None]):
+                app.settings_menu()  # Turning it off stays possible.
+            self.assertFalse(app.TRAUR_ENABLED)
+            self.assertFalse(app.WRAPPER_ENABLED)
+            with patch.object(app, "capture") as capture, patch.object(app.subprocess, "call", return_value=0) as transaction, contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(app.run_aur_target(package()))
+            capture.assert_not_called()
+            self.assertEqual(transaction.call_args.args[0], ["paru", "-S", "--needed", "--aur", "--", "example"])
+
+    def test_turning_traur_off_also_turns_the_wrapper_gate_off(self):
+        self.enterContext(patch.object(app.shutil, "which", return_value="/bin/paru"))
+        settings = app.read_settings()
+        settings.update(helper_enabled=True, helper="paru", traur_enabled=False, wrapper_enabled=True)
+        app.activate_settings(settings)
+        self.assertFalse(app.WRAPPER_ENABLED)
+        self.assertEqual(app.transaction_command("install", [package()]), ["paru", "-S", "--needed", "--aur", "--", "example"])
+        self.assertNotIn("--makepkg", app.update_commands()[1])
+        settings["traur_enabled"] = True
+        app.activate_settings(settings)
+        self.assertTrue(app.WRAPPER_ENABLED)
+        self.assertIn("--makepkg", app.transaction_command("install", [package()]))
 
     def test_disabling_helper_preserves_choice_and_reenabling_uses_it(self):
         settings = app.read_settings()

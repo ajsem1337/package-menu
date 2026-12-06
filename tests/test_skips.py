@@ -22,6 +22,9 @@ def selection(key):
     return "", "", [{"id": key}]
 
 
+REAL_CONFIRM = app.confirm_verdict
+
+
 class SkipTests(unittest.TestCase):
     def setUp(self):
         self.output = io.StringIO()
@@ -29,6 +32,8 @@ class SkipTests(unittest.TestCase):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         for key, value in (("AUR_HELPER", "paru"), ("HELPER_STYLE", "pacman"),
                            ("TRAUR_ENABLED", False), ("WRAPPER_ENABLED", False), ("LAST_SKIPPED", []),
+                           ("traur_available", lambda: True),
+                           ("confirm_verdict", lambda name, report: False),
                            ("CONFIG_FILE", Path(self.directory) / "config.json")):
             self.enterContext(patch.object(app, key, value))
 
@@ -108,6 +113,45 @@ class SkipTests(unittest.TestCase):
         self.assertEqual(transaction.call_args.args[0][-1], "good")
         self.assertTrue(app.LAST_SKIPPED[0]["preflight"])
 
+    def verdict(self, tier, code):
+        report = {"schema_version": 2, "package": "bad", "status": "complete", "tier": tier, "score": 40,
+                  "signals": [], "override_gate_fired": None}
+        return patch.object(app, "capture", return_value=(json.dumps(report), code))
+
+    def test_verdicts_ask_the_same_questions_as_traurs_own_wrapper(self):
+        app.TRAUR_ENABLED = True
+        cases = (  # tier, exit code, answer, installed
+            ("Trusted", 0, None, True), ("Ok", 0, None, True),
+            ("Sketchy", 0, "", True), ("Sketchy", 0, "y", True), ("Sketchy", 0, "n", False),
+            ("Suspicious", 1, "", False), ("Suspicious", 1, "y", True),
+            ("Malicious", 1, "", False), ("Malicious", 1, "n", False), ("Malicious", 1, "y", True),
+        )
+        for tier, code, answer, installed in cases:
+            app.LAST_SKIPPED.clear()
+            ask = patch("builtins.input", return_value=answer) if answer is not None else patch(
+                "builtins.input", side_effect=AssertionError("Trusted and Ok are never questioned"))
+            with self.subTest(tier=tier, answer=answer), patch.object(app, "confirm_verdict", REAL_CONFIRM), \
+                    self.verdict(tier, code), ask as question, patch.object(app.subprocess, "call", return_value=0) as helper:
+                self.assertEqual(app.run_aur_target(package("bad")), installed)
+                self.assertEqual(helper.called, installed)
+                self.assertEqual(bool(app.LAST_SKIPPED), not installed)
+                if answer is not None:
+                    default = "[Y/n]" if tier == "Sketchy" else "[y/N]"
+                    self.assertIn(default, question.call_args.args[0])
+                    self.assertIn(tier, question.call_args.args[0])
+
+    def test_a_failed_scan_is_a_question_whose_default_is_no(self):
+        app.TRAUR_ENABLED = True
+        for answer, installed in (("", False), ("y", True)):
+            app.LAST_SKIPPED.clear()
+            with self.subTest(answer=answer), patch.object(app, "confirm_verdict", REAL_CONFIRM), \
+                    patch.object(app, "capture", side_effect=app.Error("traur crashed")), \
+                    patch("builtins.input", return_value=answer) as question, patch.object(app.subprocess, "call", return_value=0) as helper:
+                self.assertEqual(app.run_aur_target(package("bad")), installed)
+                self.assertEqual(helper.called, installed)
+                self.assertIn("no verdict", question.call_args.args[0])
+                self.assertIn("[y/N]", question.call_args.args[0])
+
     def test_explicit_wrapper_does_not_duplicate_a_remote_preflight_scan(self):
         app.TRAUR_ENABLED, app.WRAPPER_ENABLED = True, True
         with patch.object(app, "with_wrapper", side_effect=lambda command: command), patch.object(app, "audit") as audit, patch.object(app.subprocess, "call", return_value=0):
@@ -150,7 +194,7 @@ class SkipTests(unittest.TestCase):
             app.perform("install", [package("good")])
         self.assertTrue(all(not path.exists() for path in paths))
 
-    def test_install_anyway_requires_typing_the_selected_package_name(self):
+    def test_install_anyway_is_not_the_default_answer(self):
         app.skip_package(package("bad"), "review me", [KEY])
         with patch.object(app, "picker", side_effect=[selection("0"), None]), patch("builtins.input", return_value="") as input_, patch.object(app.subprocess, "call") as transaction:
             app.skipped_menu()
@@ -170,7 +214,7 @@ class SkipTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {"version": 1, "keys": [KEY]})
             return 0
 
-        with patch.object(app, "picker", side_effect=[selection("0"), None]), patch("builtins.input", return_value="bad"), patch.object(app.subprocess, "call", side_effect=transaction):
+        with patch.object(app, "picker", side_effect=[selection("0"), None]), patch("builtins.input", return_value="y"), patch.object(app.subprocess, "call", side_effect=transaction):
             app.skipped_menu()
         self.assertEqual([item["name"] for item in app.LAST_SKIPPED], ["other"])
         self.assertTrue(all(not path.exists() for path in paths))
@@ -179,7 +223,7 @@ class SkipTests(unittest.TestCase):
     def test_changed_recipe_can_be_denied_again_during_an_explicit_override(self):
         app.skip_package(package("bad"), "old report", [KEY])
         new_key = "b" * 64
-        with patch.object(app, "picker", side_effect=[selection("0"), None]), patch("builtins.input", return_value="bad"), patch.object(app.subprocess, "call", side_effect=lambda command, **kw: self.blocked(kw["env"], new_key)):
+        with patch.object(app, "picker", side_effect=[selection("0"), None]), patch("builtins.input", return_value="y"), patch.object(app.subprocess, "call", side_effect=lambda command, **kw: self.blocked(kw["env"], new_key)):
             app.skipped_menu()
         self.assertEqual(app.LAST_SKIPPED[0]["approval_keys"], [new_key])
 

@@ -52,6 +52,8 @@ class PackageMenuTests(unittest.TestCase):
                            ("HELPER_INSTALL_ARGS", ["-S", "--needed", "--aur", "--"]),
                            ("HELPER_UPDATE_ARGS", ["-Syu"]),
                            ("TRAUR_ENABLED", False), ("WRAPPER_ENABLED", False),
+                           ("traur_available", lambda: True),  # Tests never depend on an installed scanner.
+                           ("confirm_verdict", lambda name, report: False),  # Nobody answers by default.
                            ("PREVIEW_MODE", "details"),
                            ("LAST_SKIPPED", []),
                            ("CONFIG_FILE", Path(directory.name) / "config.json")):
@@ -134,8 +136,9 @@ class PackageMenuTests(unittest.TestCase):
         self.assertTrue(picker.call_args_list[0].kwargs["global_shortcuts"])
 
     def test_shortcut_bindings_preserve_ctrl_a_multiselect(self):
-        for multi, expected in ((True, "--expect=alt-t,ctrl-o"), (False, "--expect=ctrl-o,ctrl-a")):
-            with self.subTest(multi=multi), patch.object(app.subprocess, "run", return_value=subprocess.CompletedProcess([], 130, "")) as run:
+        for multi, traur, expected in ((True, True, "--expect=alt-t,ctrl-o"), (True, False, "--expect=ctrl-o"),
+                                       (False, True, "--expect=ctrl-o,ctrl-a")):
+            with self.subTest(multi=multi, traur=traur), patch.object(app, "TRAUR_ENABLED", traur), patch.object(app.subprocess, "run", return_value=subprocess.CompletedProcess([], 130, "")) as run:
                 app.picker([], "Test", multi=multi, global_shortcuts=True)
             args = run.call_args.args[0]
             self.assertIn(expected, args)
@@ -161,6 +164,7 @@ class PackageMenuTests(unittest.TestCase):
 
     def test_shortcuts_are_grouped_aligned_and_have_one_action_per_row(self):
         record = package(kind="aur", source="aur")
+        app.TRAUR_ENABLED = True
         with preview_catalog(record) as database, contextlib.redirect_stdout(io.StringIO()) as captured:
             app.preview_shortcuts(database.parent, record)
         output = captured.getvalue()
@@ -186,13 +190,15 @@ class PackageMenuTests(unittest.TestCase):
             ("installed", "extra", False), ("installed", "local/unknown", False),
             ("aur", "aur", True), ("installed", "aur", True),
         ]
-        for kind, source, expected in cases:
-            record = package(kind=kind, source=source)
-            with self.subTest(kind=kind, source=source), preview_catalog(record) as database, contextlib.redirect_stdout(io.StringIO()) as captured:
-                app.preview_shortcuts(database.parent, record)
-            rows = shortcut_rows(captured.getvalue())
-            self.assertEqual("Alt+B" in rows, expected)
-            self.assertEqual("Alt+T" in rows, expected)
+        for traur in (True, False):
+            for kind, source, expected in cases:
+                record = package(kind=kind, source=source)
+                with self.subTest(kind=kind, source=source, traur=traur), patch.object(app, "TRAUR_ENABLED", traur), preview_catalog(record) as database, contextlib.redirect_stdout(io.StringIO()) as captured:
+                    app.preview_shortcuts(database.parent, record)
+                rows = shortcut_rows(captured.getvalue())
+                self.assertEqual("Alt+B" in rows, expected)
+                # A disabled integration offers no scan at all.
+                self.assertEqual("Alt+T" in rows, expected and traur)
         with preview_catalog(package()) as database, contextlib.redirect_stdout(io.StringIO()) as captured:
             app.preview_shortcuts(database.parent, None)
         self.assertNotIn("Alt+B", shortcut_rows(captured.getvalue()))
@@ -994,12 +1000,23 @@ class PackageMenuTests(unittest.TestCase):
 
     def test_malicious_traur_report_is_shown_not_mislabeled_as_no_result(self):
         report = {"tier": "Malicious", "status": "complete", "signals": []}
+        app.TRAUR_ENABLED = True
         with patch.object(app, "capture", return_value=json.dumps(report)), contextlib.redirect_stdout(io.StringIO()) as output:
             app.audit([package(kind="aur", source="aur")])
         self.assertIn("Malicious", output.getvalue())
         self.assertNotIn("NO VALID AUDIT RESULT", output.getvalue())
 
+    def test_disabled_or_missing_traur_never_scans_on_request(self):
+        with patch.object(app, "capture") as capture, self.assertRaisesRegex(app.Error, "turned off"):
+            app.audit([package(kind="aur", source="aur")])
+        app.TRAUR_ENABLED = True
+        with patch.object(app, "traur_available", return_value=False), patch.object(app, "capture") as missing, self.assertRaisesRegex(app.Error, "not installed"):
+            app.audit([package(kind="aur", source="aur")])
+        capture.assert_not_called()
+        missing.assert_not_called()
+
     def test_audit_is_manual_skips_repo_origins_and_rejects_incomplete_reports(self):
+        app.TRAUR_ENABLED = True
         with patch.object(app, "capture") as capture, contextlib.redirect_stdout(io.StringIO()):
             app.audit([package(), package(kind="installed", source="extra")])
         capture.assert_not_called()

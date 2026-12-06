@@ -36,16 +36,25 @@ package-menu
 Pacman is the default. **Settings** provides:
 
 - **Use AUR helper**, with a choice of paru, yay, Aura 4+ or custom commands.
-- **Use Traur** to show trust scores before AUR installs/updates.
-- **Use makepkg wrapper** enables the bundled build-time guard (Paru/yay syntax).
+- **Use Traur** scans AUR installs/updates with the system's `traur` and follows
+  its verdict. Inactive, with a note, while `traur` is not installed.
+- **Use makepkg wrapper** (shown while Traur is on) adds the bundled build-time
+  guard (Paru/yay syntax).
 - **VirusTotal API key**, entered privately.
 - **Package details:** expanded or compact.
 
-Suspicious AUR targets are skipped while unrelated packages continue. Review them
-under **Skipped packages**; installing anyway requires typing the package name.
-This grants one-operation approval, not a permanent whitelist entry.
+Traur's verdict is handled as Traur's own makepkg wrapper handles it: Trusted and
+Ok proceed, Sketchy asks `Continue? [Y/n]`, and Suspicious, Malicious or a scan
+without a verdict ask `Continue anyway? [y/N]` after showing the report. A declined
+target is skipped while unrelated packages continue, and stays under **Skipped
+packages**, where it can be confirmed later for that one operation. Nothing is
+whitelisted.
 The wrapper runs only through package-menu when enabled; it does not replace
 the system `makepkg` or change global helper configuration.
+Traur is optional and is never installed or modified by package-menu. With
+**Use Traur** off, nothing is scanned or blocked and the wrapper is not used.
+If `traur` is removed while the setting is on, AUR operations are blocked until
+it is installed again or the setting is turned off.
 
 Settings are saved in `~/.config/package-menu/config.json` (`XDG_CONFIG_HOME`
 is respected). Without an available helper, AUR is disabled.
@@ -69,7 +78,7 @@ is respected). Without an available helper, AUR is disabled.
 | Alt+P | Show / hide the right panel |
 | Alt+D | Toggle compact / full package details |
 | Alt+B | View AUR PKGBUILD |
-| Alt+T | Traur report |
+| Alt+T | Traur report (with Use Traur on) |
 | Shift+Left/Right | Resize panel |
 | Shift+Up/Down | Scroll panel |
 
