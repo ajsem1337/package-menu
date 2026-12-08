@@ -109,29 +109,28 @@ fn settings_records(settings: &Settings) -> Vec<Record> {
 fn settings_records_with(settings: &Settings, traur_installed: bool, vt_configured: bool) -> Vec<Record> {
     let helper_on = settings.flag("helper_enabled");
     let mut records = vec![Record::menu("helper_enabled", "Use AUR helper", on_off(helper_on),
-        "Search, install and update AUR packages through an AUR helper. Off: repository packages only, with pacman.")];
+        "Search, install and update AUR packages through an AUR helper. When off, only repository packages are available.")];
     if helper_on {
         records.push(Record::menu("helper", "AUR helper", &helper_label(settings.text("helper")),
-            "The helper for AUR installs and updates: automatic, paru, yay, Aura 4+ or a custom command."));
+            "Program that installs and updates AUR packages: paru, yay, Aura 4+ or a custom command."));
     }
     let traur_on = settings.flag("traur_enabled");
-    let traur_help = "Traur checks each AUR package before it is built: Trusted and Ok build, Sketchy, Suspicious and \
-        inconclusive scans ask first, Malicious stops.";
+    let traur_help = "Scan every AUR package with Traur before it is built. Trusted and Ok continue, Sketchy, Suspicious \
+        and inconclusive results ask first, Malicious stops the build.";
     records.push(match (traur_installed, traur_on) {
         (true, _) => Record::menu("traur_enabled", "Use Traur", on_off(traur_on), traur_help),
         (false, true) => Record::menu("traur_enabled", "Use Traur", "On · not installed",
-            &format!("{traur_help} traur is not installed: AUR operations stop until it is. Enter turns this off.")),
+            &format!("{traur_help} Traur is not installed, so AUR operations stop until it is. Enter turns this off.")),
         (false, false) => Record::menu("traur_enabled", "Use Traur", "Not installed",
             &format!("{traur_help} Install the traur package to turn it on.")),
     });
     records.extend([
         Record::menu("vt_key", "VirusTotal API key", if vt_configured { "Configured" } else { "Not configured" },
-            "Key for looking up existing VirusTotal reports. Entered hidden, saved owner-only (0600); VT_API_KEY overrides it. \
-             Files are never uploaded."),
+            "API key for VirusTotal lookups. Typed hidden and saved readable only by you; VT_API_KEY takes precedence."),
         Record::menu("preview_mode", "Package details", if settings.text("preview_mode") == "details" { "Expanded" } else { "Compact" },
-            "How much the panel shows for a package. Alt+D switches it for the open list."),
+            "Compact shows the main facts, Expanded every field pacman and the AUR provide. Alt+D switches while browsing."),
         Record::menu("search_mode", "Search mode", if settings.text("search_mode") == "fuzzy" { "Fuzzy" } else { "Exact" },
-            "Exact: the typed text is part of the name, in list order. Fuzzy: its letters in order, best matches first."),
+            "Exact finds the typed text anywhere in the name, in list order. Fuzzy finds its letters in order, best matches first."),
         Record::menu("back", "Back", "", ""),
     ]);
     records
@@ -139,19 +138,23 @@ fn settings_records_with(settings: &Settings, traur_installed: bool, vt_configur
 
 impl App {
     fn main_records(&self) -> Vec<Record> {
-        let helper = if self.ctx.helper.is_empty() { "pacman".to_string() } else { text(&self.ctx.helper) };
+        // One description per entry: shown in the panel, or next to the entry when the panel is hidden.
+        let aur = !self.ctx.helper.is_empty();
         vec![
-            Record::menu("packages", "Packages", if self.ctx.helper.is_empty() { "Repository packages" } else { "Repositories + AUR" },
-                "One list of repository, AUR and installed packages: install, uninstall, reinstall, downgrade and inspect them. \
-                 Alt+1/2/3 switch between all, installed and available packages."),
-            Record::menu("orphans", "Remove orphans", "Remove unused dependencies",
-                "Removes packages installed as dependencies that nothing needs any more (pacman -Qdtq). Pacman shows the list and asks first."),
-            Record::menu("vt", "VirusTotal", "Check a file/SHA-256; no upload",
-                "Looks up the existing VirusTotal report for a file's SHA-256. Files are never uploaded."),
-            Record::menu("update", "Update system", &helper,
-                "Updates repository packages, then each AUR package on its own, with the selected helper or pacman."),
-            Record::menu("settings", "Settings", "Helper, Traur, VirusTotal, details and search",
-                "AUR helper, Traur, the VirusTotal key, package details and search mode. Saved for the next start."),
+            Record::menu("packages", "Packages", if aur {
+                "Browse, install, remove, reinstall and downgrade packages from the repositories and the AUR."
+            } else {
+                "Browse, install, remove, reinstall and downgrade packages from the repositories."
+            }, ""),
+            Record::menu("orphans", "Remove orphans", "Remove dependencies no longer required by installed packages.", ""),
+            Record::menu("vt", "VirusTotal", "Check existing malware reports using a file or SHA-256 hash. No files are uploaded.", ""),
+            Record::menu("update", "Update system", &if aur {
+                format!("Update repository and AUR packages using {}.", text(&self.ctx.helper))
+            } else {
+                "Update repository packages using pacman.".to_string()
+            }, ""),
+            Record::menu("settings", "Settings",
+                "Configure the AUR helper, Traur integration, VirusTotal, package details and search preferences.", ""),
             Record::menu("exit", "Exit", "", ""),
         ]
     }
@@ -317,12 +320,12 @@ impl App {
     fn helper_menu(&mut self) -> Res<()> {
         let helpers = [
             Record::menu("auto", "Automatic", "Use installed paru, yay or Aura; otherwise pacman", ""),
-            Record::menu("pacman", "Pacman only", "Repository packages; AUR disabled", ""),
+            Record::menu("pacman", "Pacman only", "Repository packages only, no AUR", ""),
             Record::menu("paru", "Paru", "Install and update AUR packages with paru", ""),
             Record::menu("yay", "Yay", "Install and update AUR packages with yay", ""),
             Record::menu("aura", "Aura 4+", "Install and update AUR packages with aura -A", ""),
-            Record::menu("custom", "Custom helper", "Executable and command syntax",
-                "Asks for the executable, then for paru/yay syntax, Aura syntax or your own install and update arguments."),
+            Record::menu("custom", "Custom helper", "Your own executable and arguments",
+                "Asks for the executable, then whether it takes paru/yay or Aura 4+ arguments, or your own install and update arguments."),
         ];
         let mut cursor = 0;
         if self.tui.menu(&self.ctx, "Settings — AUR helper", &helpers, Menu::Plain, &mut cursor)?.is_none() {
@@ -340,7 +343,7 @@ impl App {
             let styles = [
                 Record::menu("pacman", "Paru / yay syntax", "-S --needed --aur; -Syu", ""),
                 Record::menu("aura", "Aura 4+ syntax", "-A; -Syu then -Au", ""),
-                Record::menu("custom", "Custom arguments", "Configure install and update arguments", ""),
+                Record::menu("custom", "Custom arguments", "Enter your own install and update arguments", ""),
             ];
             let mut style = 0;
             if self.tui.menu(&self.ctx, "Helper command syntax", &styles, Menu::Plain, &mut style)?.is_none() {

@@ -20,7 +20,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::Stdout;
@@ -183,6 +183,55 @@ fn pad(value: &str, width: usize) -> String {
     let length = value.chars().count();
     value.extend(std::iter::repeat_n(' ', width - length));
     value
+}
+
+/// A table cell: the value padded to the width, or cut with "…" when it does not fit.
+fn cell(value: &str, width: usize) -> String {
+    if value.chars().count() <= width {
+        return pad(value, width);
+    }
+    let mut value: String = value.chars().take(width.saturating_sub(1)).collect();
+    value.extend((width > 0).then_some('…'));
+    value
+}
+
+/// Cursor, selection and installed marks before the first column of the package list.
+const MARKS: usize = 4;
+/// Spaces between the columns of the package list.
+const GAP: &str = "  ";
+
+/// Package list columns, as wide as the longest value among the matching packages, so no
+/// column runs into the next. When the list is too narrow, the version and the name are cut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    source: usize,
+    name: usize,
+    version: usize,
+}
+
+impl Columns {
+    fn fit<'a>(records: impl IntoIterator<Item = &'a Record>, width: usize) -> Self {
+        let mut columns = Columns { source: "SOURCE".len(), name: "PACKAGE".len(), version: "VERSION".len() };
+        for record in records {
+            let source = if record.is_aur() { "AUR".len() } else { record.source.chars().count() };
+            columns.source = columns.source.max(source);
+            columns.name = columns.name.max(record.name.chars().count());
+            columns.version = columns.version.max(record.version.chars().count());
+        }
+        let room = width.saturating_sub(MARKS + 2 * GAP.len());
+        if columns.source + columns.name + columns.version > room {
+            columns.source = columns.source.min(room / 4);
+            let rest = room - columns.source;
+            columns.version = columns.version.min((rest / 3).max(rest.saturating_sub(columns.name)));
+            columns.name = columns.name.min(rest - columns.version);
+        }
+        columns
+    }
+
+    /// Where the description starts when the panel is hidden.
+    fn end(&self) -> usize {
+        MARKS + self.source + self.name + self.version + 2 * GAP.len()
+    }
 }
 
 fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -477,6 +526,10 @@ impl Tui {
             mode: self.mode,
             fg: self.theme.fg,
             accent: self.theme.accent,
+            title: self.theme.hl,
+            label: self.theme.muted,
+            group: self.theme.subtle,
+            border: self.theme.border,
             record,
             empty_list: empty,
             search_error,
@@ -517,8 +570,14 @@ impl Tui {
         }
     }
 
+    /// The panel's text width: its area less the left border and a column of space each side.
+    fn panel_width(area: Rect) -> u16 {
+        area.width.saturating_sub(3)
+    }
+
     fn draw_panel(frame: &mut ratatui::Frame, theme: &Theme, area: Rect, lines: Vec<Line<'static>>, scroll: u16) {
-        let block = Block::default().borders(Borders::LEFT).border_type(BorderType::Rounded).border_style(Style::default().fg(theme.border));
+        let block = Block::default().borders(Borders::LEFT).border_type(BorderType::Rounded).border_style(Style::default().fg(theme.border))
+            .padding(Padding::horizontal(1));
         let max = (lines.len() as u16).saturating_sub(1);
         frame.render_widget(Paragraph::new(lines).block(block).scroll((scroll.min(max), 0)), area);
     }
@@ -554,7 +613,7 @@ impl Tui {
         let size = self.terminal.as_ref().map(|t| t.size()).transpose()?.unwrap_or_default();
         let area = Rect::new(0, 0, size.width, size.height);
         let (block, list, panel) = self.split(area, title);
-        let lines = panel.map(|p| self.panel_lines(menu, ctx, records.get(cursor), p.width.saturating_sub(2), records.is_empty(), None));
+        let lines = panel.map(|p| self.panel_lines(menu, ctx, records.get(cursor), Self::panel_width(p), records.is_empty(), None));
         let theme = self.theme.clone();
         let base = self.base_style();
         let hidden = panel.is_none();
@@ -769,7 +828,7 @@ impl Tui {
         let (block, list, panel) = self.split(area, title);
         let current = self.current_record(b).cloned();
         let lines = panel.map(|p| {
-            self.panel_lines(Menu::Packages, ctx, current.as_ref(), p.width.saturating_sub(2), b.matched.is_empty() && !self.loading, b.search_error.as_deref())
+            self.panel_lines(Menu::Packages, ctx, current.as_ref(), Self::panel_width(p), b.matched.is_empty() && !self.loading, b.search_error.as_deref())
         });
         let theme = self.theme.clone();
         let [tabs, prompt, header, rows_area, status] =
@@ -800,14 +859,16 @@ impl Tui {
             Span::styled(pad(&b.query, query_width), Style::default().fg(theme.fg)),
             Span::styled(format!("  {info}"), Style::default().fg(theme.accent)),
         ]);
-        let header_line = Line::styled(format!("    {:<16} {:<26} {:<14} DESCRIPTION", "SOURCE", "PACKAGE", "VERSION"),
-                                       Style::default().fg(theme.hl).add_modifier(Modifier::BOLD));
+        let width = rows_area.width as usize;
+        let columns = Columns::fit(b.matched.iter().map(|&index| &self.catalog.records[index]), width);
+        // The description is in the panel; on the list only while the panel is hidden.
+        let describe = panel.is_none();
+        let header_line = Line::styled(table_header(columns, describe, width), Style::default().fg(theme.hl).add_modifier(Modifier::BOLD));
         let atom = (!b.query.is_empty()).then(|| {
             Atom::new(&b.query, CaseMatching::Ignore, Normalization::Smart, if ctx.fuzzy { AtomKind::Fuzzy } else { AtomKind::Substring }, false)
         });
         let mut buffer = Vec::new();
         let mut indices = Vec::new();
-        let width = rows_area.width as usize;
         let mut rows = Vec::new();
         for (position, &index) in b.matched.iter().enumerate().skip(b.offset).take(height) {
             let record = &self.catalog.records[index];
@@ -815,7 +876,7 @@ impl Tui {
             if let Some(atom) = &atom {
                 atom.indices(Utf32Str::new(&record.name, &mut buffer), &mut self.matcher, &mut indices);
             }
-            rows.push(package_row(&theme, record, position == b.cursor, b.selected.contains(&record.id), &indices, width));
+            rows.push(package_row(&theme, record, position == b.cursor, b.selected.contains(&record.id), &indices, columns, describe, width));
         }
         let status_line = if let Some(plan) = &b.confirm {
             let targets: Vec<&str> = plan.targets.iter().map(|r| r.name.as_str()).collect();
@@ -969,7 +1030,19 @@ fn draw_dialog(frame: &mut ratatui::Frame, theme: &Theme, title: &str, lines: Ve
     inner
 }
 
-fn package_row(theme: &Theme, record: &Record, current: bool, selected: bool, matched: &[u32], width: usize) -> Line<'static> {
+fn table_header(columns: Columns, describe: bool, width: usize) -> String {
+    let mut header = format!("{}{}{GAP}{}{GAP}{}", " ".repeat(MARKS), cell("SOURCE", columns.source),
+                             cell("PACKAGE", columns.name), cell("VERSION", columns.version));
+    if describe {
+        header.push_str(GAP);
+        header.push_str("DESCRIPTION");
+    }
+    cell(&header, width)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn package_row(theme: &Theme, record: &Record, current: bool, selected: bool, matched: &[u32], columns: Columns, describe: bool,
+               width: usize) -> Line<'static> {
     let installed = record.installed;
     let label = if record.is_aur() { "AUR".to_string() } else { text(&record.source) };
     let name = text(&record.name);
@@ -978,17 +1051,23 @@ fn package_row(theme: &Theme, record: &Record, current: bool, selected: bool, ma
         Span::styled(if current { "▌" } else { " " }, Style::default().fg(theme.pointer)),
         Span::styled(if selected { "+" } else { " " }, Style::default().fg(theme.marker).add_modifier(Modifier::BOLD)),
         Span::styled(if installed { "✔ " } else { "  " }, Style::default().fg(theme.installed).add_modifier(Modifier::BOLD)),
-        Span::styled(pad(&label, 16), Style::default().fg(theme.source(&record.source, record.kind == Kind::Aur)).add_modifier(Modifier::BOLD)),
-        Span::raw(" "),
+        Span::styled(cell(&label, columns.source), Style::default().fg(theme.source(&record.source, record.kind == Kind::Aur)).add_modifier(Modifier::BOLD)),
+        Span::raw(GAP),
     ];
-    // The whole name stays visible and searchable; the matched letters are highlighted.
-    for (position, c) in name.chars().enumerate() {
+    // The name stays searchable; the matched letters are highlighted. A name too long for
+    // the list ends with "…".
+    let length = name.chars().count();
+    for (position, c) in name.chars().enumerate().take(columns.name) {
+        let c = if length > columns.name && position + 1 == columns.name { '…' } else { c };
         let style = if matched.contains(&(position as u32)) { name_style.fg(theme.hl) } else { name_style };
         spans.push(Span::styled(c.to_string(), style));
     }
-    spans.push(Span::raw(" ".repeat(27usize.saturating_sub(name.chars().count()))));
-    spans.push(Span::styled(pad(&record.version, 14), Style::default().fg(if installed { theme.installed } else { theme.dim })));
-    spans.push(Span::styled(format!(" {}", text(&record.description)), Style::default().fg(theme.dim)));
+    spans.push(Span::raw(" ".repeat(columns.name.saturating_sub(length)) + GAP));
+    spans.push(Span::styled(cell(&record.version, columns.version), Style::default().fg(if installed { theme.installed } else { theme.dim })));
+    let room = width.saturating_sub(columns.end());
+    if describe && room > GAP.len() {
+        spans.push(Span::styled(cell(&format!("{GAP}{}", text(&record.description)), room), Style::default().fg(theme.dim)));
+    }
     let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
     let line = Line::from(spans);
@@ -1056,16 +1135,54 @@ mod tests {
     #[test]
     fn rows_mark_installed_packages_with_a_symbol_and_a_colour() {
         let theme = Theme::from_palette(HashMap::new());
-        let row = |installed| package_row(&theme, &record("extra", "firefox", installed), false, false, &[], 100);
+        let columns = Columns::fit(&[], 100);
+        let row = |installed| package_row(&theme, &record("extra", "firefox", installed), false, false, &[], columns, false, 100);
         let text = |line: &Line| line.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
         assert!(text(&row(true)).starts_with("  ✔ extra"));
         assert!(text(&row(false)).starts_with("    extra"));
         assert_eq!(row(true).spans[2].style.fg, Some(theme.installed));
         assert_eq!(row(true).spans[5].style.fg, Some(theme.installed));
         assert_ne!(row(false).spans[5].style.fg, Some(theme.installed));
-        let aur = package_row(&theme, &record("aur", "yay", false), true, true, &[0], 100);
+        let aur = package_row(&theme, &record("aur", "yay", false), true, true, &[0], columns, false, 100);
         assert!(text(&aur).starts_with("▌+  AUR"));
         assert_eq!(aur.spans[5].style.fg, Some(theme.hl));
         assert_eq!(text(&aur).chars().count(), 100);
+    }
+
+    #[test]
+    fn columns_fit_the_longest_values_and_never_run_into_each_other() {
+        let theme = Theme::from_palette(HashMap::new());
+        let text = |line: Line| line.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+        let at = |line: &str, value: &str| line[..line.find(value).unwrap()].chars().count();
+        let mut long = record("cachyos-extra-v3", "dotnet-source-build-reference-packages-10.0", false);
+        long.version = "10.0.114-2".into();
+        long.description = "Reference, targeting and text-only packages".into();
+        let mut short = record("extra", "nano", false);
+        short.version = "8.7-1".into();
+        let records = [long.clone(), short.clone()];
+
+        // With the panel open: no description, every column as wide as its longest value.
+        let columns = Columns::fit(&records, 120);
+        assert_eq!(columns, Columns { source: 16, name: 43, version: 10 });
+        let head = table_header(columns, false, 120);
+        let long_row = text(package_row(&theme, &long, false, false, &[], columns, false, 120));
+        let short_row = text(package_row(&theme, &short, false, false, &[], columns, false, 120));
+        assert!(long_row.contains("cachyos-extra-v3  dotnet-source-build-reference-packages-10.0  10.0.114-2"));
+        assert!(!long_row.contains("Reference") && !head.contains("DESCRIPTION"));
+        for (title, row, value) in [("PACKAGE", &short_row, "nano"), ("VERSION", &long_row, "10.0.114-2"), ("VERSION", &short_row, "8.7-1")] {
+            assert_eq!(at(&head, title), at(row, value), "{title}");
+        }
+        assert!([&head, &long_row, &short_row].iter().all(|line| line.chars().count() == 120));
+
+        // A narrow list cuts the name with "…" and still keeps the gap before the version.
+        let narrow = Columns::fit(&records, 50);
+        let row = text(package_row(&theme, &long, false, false, &[], narrow, false, 50));
+        assert!(row.contains("…  10.0.114-2") && row.chars().count() == 50, "{row}");
+        assert_eq!(at(&table_header(narrow, false, 50), "VERSION"), at(&row, "10.0.114-2"));
+
+        // With the panel hidden the description follows the version, cut to the list.
+        let row = text(package_row(&theme, &long, false, false, &[], columns, true, 120));
+        assert!(row.contains("10.0.114-2  Reference, targeting") && row.ends_with('…') && row.chars().count() == 120, "{row}");
+        assert_eq!(at(&table_header(columns, true, 120), "DESCRIPTION"), at(&row, "Reference"));
     }
 }

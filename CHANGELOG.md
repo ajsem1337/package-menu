@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Packages: the list shows source, name and version in columns as wide as the
+  longest matching values, so long names no longer run into the version. With
+  the panel hidden the description follows the version on the list.
+- Panel, in every menu: the highlighted entry's name (bold, in the theme's
+  highlight colour) and, after a blank line, its description on top, then for
+  a package **Package details** (short facts, Licenses last), **AUR
+  information** and **Dependencies** (Provides, Conflicts With, Replaces,
+  Required By, Optional For, Optional Deps, Make Deps, Check Deps, Depends On
+  last), set apart by thin lines with space around them, values in one column,
+  labels in a softer tone than the values; **Keyboard shortcuts** at the
+  bottom, group titles toned down below the heading, groups in pairs side by
+  side (Navigation | Panel, Filter | Selection, Actions | Packages) when the
+  panel is wide enough. No field is dropped.
+- Main menu and settings: one concise description per entry, without
+  subtitles that repeated it.
+
 ## 2.0.0 — 2026-12-07
 
 package-menu is now one Rust program (Ratatui, Nucleo, Crossterm) instead of

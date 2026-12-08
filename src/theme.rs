@@ -18,6 +18,10 @@ pub struct Theme {
     pub prompt: Color,
     pub pointer: Color,
     pub dim: Color,
+    /// Field labels: halfway between the text and the dim colour.
+    pub muted: Color,
+    /// Titles of shortcut groups: the accent toned down towards the dim colour.
+    pub subtle: Color,
     pub installed: Color,
     pub warning: Color,
     palette: HashMap<String, String>,
@@ -53,18 +57,21 @@ impl Theme {
 
     pub fn from_palette(palette: HashMap<String, String>) -> Self {
         let get = |name: &str, fallback: &str| palette.get(name).and_then(|v| hex_color(v)).unwrap_or_else(|| hex_color(fallback).unwrap());
+        let (fg, accent, dim) = (get("fg", "#cdd6f4"), get("info", "#cba6f7"), hex_color("#7f849c").unwrap());
         Theme {
-            fg: get("fg", "#cdd6f4"),
+            fg,
             bg: palette.get("bg").and_then(|v| hex_color(v)),
             current: get("bg+", "#313244"),
-            accent: get("info", "#cba6f7"),
+            accent,
             marker: get("marker", "#a6e3a1"),
             hl: get("hl", "#f38ba8"),
             border: get("border", "#585b70"),
             label: get("label", "#cdd6f4"),
             prompt: get("prompt", "#cba6f7"),
             pointer: get("pointer", "#f5e0dc"),
-            dim: hex_color("#7f849c").unwrap(),
+            dim,
+            muted: blend(fg, dim, 0.5),
+            subtle: blend(accent, dim, 0.45),
             installed: hex_color("#a6e3a1").unwrap(),
             warning: hex_color("#f9e2af").unwrap(),
             palette,
@@ -90,6 +97,17 @@ impl Theme {
         let hue = u32::from_str_radix(&digest[..8], 16).unwrap_or(0) as f64 / 2f64.powi(32);
         let (r, g, b) = hls_to_rgb(hue, 0.74, 0.72);
         Color::Rgb((r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8)
+    }
+}
+
+/// `a` moved towards `b` by `t` (0: `a`, 1: `b`); colours other than RGB stay as they are.
+pub fn blend(a: Color, b: Color, t: f64) -> Color {
+    match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let mix = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
+            Color::Rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2))
+        }
+        _ => a,
     }
 }
 
@@ -121,6 +139,16 @@ mod tests {
         let palette = parse("fzf_theme_opts=\"\\\n--color=bg+:#313244\n--color=fg:#cdd6f4\"\n--color=x:red\n$(rm -rf /)\n--color=Bad:#000000\n");
         assert_eq!(palette.len(), 2);
         assert_eq!(Theme::from_palette(palette).current, Color::Rgb(0x31, 0x32, 0x44));
+    }
+
+    #[test]
+    fn derived_colours_sit_between_their_sources() {
+        let theme = Theme::from_palette(HashMap::new());
+        // Catppuccin Mocha: halfway between Text and Overlay1 is Subtext0.
+        assert_eq!(theme.muted, Color::Rgb(0xa6, 0xad, 0xc8));
+        assert_eq!(blend(Color::Rgb(0, 100, 200), Color::Rgb(100, 0, 200), 0.25), Color::Rgb(25, 75, 200));
+        assert_eq!(blend(Color::Reset, Color::Rgb(1, 2, 3), 0.5), Color::Reset);
+        assert!(![theme.accent, theme.dim].contains(&theme.subtle));
     }
 
     #[test]
