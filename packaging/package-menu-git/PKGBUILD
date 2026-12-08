@@ -1,7 +1,7 @@
 # Maintainer: ajsem <https://github.com/ajsem1337>
 pkgname=package-menu-git
 _pkgname=package-menu
-pkgver=2.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc='TUI for managing Arch Linux system packages (latest main)'
 arch=('x86_64' 'aarch64')
