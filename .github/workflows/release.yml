@@ -28,7 +28,7 @@ jobs:
           name="package-menu-$(cat VERSION)-x86_64-linux"
           mkdir -p "dist/$name"
           install -m755 target/release/package-menu "dist/$name/"
-          install -m644 LICENSE LICENSE-OMARCHY README.md OPERATIONS.md "dist/$name/"
+          install -m644 LICENSE README.md OPERATIONS.md "dist/$name/"
           "dist/$name/package-menu" --version
           tar -C dist --owner=0 --group=0 --sort=name -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS && cat SHA256SUMS)

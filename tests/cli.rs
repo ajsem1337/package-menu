@@ -371,7 +371,6 @@ fn make_install_puts_the_gate_next_to_the_program_and_leaves_settings_alone() {
     let wrapper = destination.join("usr/share/package-menu/makepkg-wrapper");
     assert_eq!(std::fs::read_link(&wrapper).unwrap(), Path::new("../../bin/package-menu"));
     assert!(destination.join("usr/share/licenses/package-menu/LICENSE").is_file());
-    assert!(destination.join("usr/share/licenses/package-menu/LICENSE-OMARCHY").is_file());
     let version = s.command(&wrapper, &["--package-menu-wrapper-version"]).output().unwrap();
     assert!(String::from_utf8_lossy(&version.stdout).starts_with("package-menu wrapper "));
     assert!(make("uninstall").success());

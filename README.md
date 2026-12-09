@@ -3,7 +3,7 @@
 ![Made with AI](https://raw.githubusercontent.com/ajsem1337/ajsem1337/main/assets/made-with-ai.svg)
 
 TUI for Arch Linux packages: pacman, AUR helpers, Traur, downgrade, VirusTotal.
-Inspired by [Omarchy](https://omarchy.org). One Rust program (Ratatui, Nucleo).
+One Rust program (Ratatui, Nucleo).
 
 Version 2 replaces the Python and fzf version, which stays unmaintained on the
 [`legacy-python`](https://github.com/ajsem1337/package-menu/tree/legacy-python)
@@ -162,7 +162,7 @@ archive and its `SHA256SUMS`; nothing is public until the draft is published.
 Publishing it updates `package-menu-bin` in the AUR (version and SHA-256 from
 `SHA256SUMS`, regenerated `.SRCINFO`) and the copy in `packaging/`.
 
-MIT — [LICENSE](LICENSE) · [Omarchy attribution](LICENSE-OMARCHY).
+MIT — [LICENSE](LICENSE).
 
 ---
 

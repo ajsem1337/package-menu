@@ -21,7 +21,6 @@ install:
 	# The makepkg gate for yay is the same program under another name.
 	ln -sfn ../../bin/package-menu "$(DESTDIR)$(PREFIX)/share/package-menu/makepkg-wrapper"
 	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/package-menu/LICENSE"
-	install -Dm644 LICENSE-OMARCHY "$(DESTDIR)$(PREFIX)/share/licenses/package-menu/LICENSE-OMARCHY"
 
 uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/package-menu" "$(DESTDIR)$(PREFIX)/share/package-menu/makepkg-wrapper"
