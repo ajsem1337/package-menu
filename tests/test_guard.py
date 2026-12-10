@@ -164,6 +164,7 @@ class GateTests(unittest.TestCase):
             self.assertEqual(guard.main([]), 130)
         execute.assert_not_called()
 
+    @unittest.skipUnless(Path(guard.REAL_MAKEPKG).is_file(), "needs makepkg (Arch Linux) to print the .SRCINFO")
     def test_traurs_output_never_reaches_the_helpers_stdout(self):
         bin_directory = self.root / "bin"
         bin_directory.mkdir()
