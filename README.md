@@ -3,12 +3,12 @@
 ![Made with AI](https://raw.githubusercontent.com/ajsem1337/ajsem1337/main/assets/made-with-ai.svg)
 [![CI](https://img.shields.io/github/actions/workflow/status/ajsem1337/package-menu/tests.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=F2C9DC&label=CI&labelColor=161B22)](https://github.com/ajsem1337/package-menu/actions/workflows/tests.yml)
 
-TUI for Arch Linux packages: pacman, AUR helpers, Traur, downgrade, VirusTotal.
-One Rust program (Ratatui, Nucleo).
+TUI for Arch Linux packages: browse, install, update, downgrade and remove them,
+with AUR helpers, Traur checks and VirusTotal lookups.
 
 ## Installation
 
-From the AUR; it updates like any other AUR package:
+From the AUR:
 
 ```sh
 paru -S package-menu-bin    # or: yay -S package-menu-bin
@@ -41,17 +41,6 @@ Run `package-menu`.
 
 All keys, settings and Traur checks: [usage](https://github.com/ajsem1337/package-menu/blob/main/docs/usage.md).
 Commands it runs and data it reads: [OPERATIONS.md](OPERATIONS.md).
-
-## Development
-
-```sh
-make test
-cargo run
-```
-
-Releases: [development](https://github.com/ajsem1337/package-menu/blob/main/docs/development.md). Changes: [CHANGELOG.md](CHANGELOG.md).
-The Python version stays unmaintained on the
-[`legacy-python`](https://github.com/ajsem1337/package-menu/tree/legacy-python) branch.
 
 ## License
 
